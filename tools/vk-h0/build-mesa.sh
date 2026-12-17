@@ -61,6 +61,8 @@ if [ "${VARIANT:-}" = wine ]; then
   python3 ${ORBISDESK_ROOT}/tools/vk-h0/patch-crema-release.py "$MESA/src/amd/common/ac_ps4_drm.c"
   # W126: VK_EXT_map_memory_placed for Wine's 32-bit programs (DXVK x86)
   python3 ${ORBISDESK_ROOT}/tools/vk-h0/patch-mesa-placed.py "$MESA"
+  # PEAK run-0084: a buffer with no free direct memory range of its size is made of pieces
+  python3 ${ORBISDESK_ROOT}/tools/vk-h0/patch-crema-pieces.py "$MESA/src/amd/common/ac_ps4_drm.c"
   # 04.27 (docs/SHADER_CACHE.md): each pipeline create's time and cache hit, for the sink's PWPERF line
   python3 ${ORBISDESK_ROOT}/tools/vk-h0/patch-mesa-pipeline-trace.py "$MESA"
   # 04.27: Mesa's disk shader cache (zlib from the sysroot), its index allowed in memory on the PS4
@@ -80,6 +82,8 @@ if [ "${VARIANT:-}" = wine ]; then
   python3 ${ORBISDESK_ROOT}/tools/vk-h0/patch-mesa-aco-remove-one-edge.py "$MESA"
   # 06.01: the GS rings at least 8 MiB, the VGT wraps them at the system's size (Crysis Warhead DX10 smoke, Crema)
   python3 ${ORBISDESK_ROOT}/tools/vk-h0/patch-mesa-gs-ring-min.py "$MESA"
+  # #354: in Neo mode on a PS4 Pro, 4 shader engines and the 4-SE draw fixes (docs/PS4_PRO_NEO.md)
+  python3 ${ORBISDESK_ROOT}/tools/vk-h0/patch-crema-neo.py "$MESA"
   shader_cache="-Dshader-cache=enabled -Dshader-cache-max-size=256M"
 fi
 # alpha-4 (VF3 GFX7 textures): libc++ must not reach the SDK libc's 16-bit wmemchr/wmemcmp/wcslen behind std::find,

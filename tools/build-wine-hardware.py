@@ -3,8 +3,8 @@
 """W303 (W001 kept in reports/wine-hardware-w001/release-w001): real Wine boot objects, automatic PE32 launch, file logs and packaged host UI."""
 import argparse,hashlib,json,os,pathlib,shutil,struct,subprocess,sys,tarfile
 from wine_prefix import validate_package
-from wine_fonts import stage_fonts
-from orbis_package import package_app
+from wine_fonts import stage_fonts,stage_liberation_serif
+from orbis_package import package_app,SFO_ATTRIBUTE_NEO
 from orbis_self import set_exec_type
 from project_brand import normalize_marker
 # W217: the eboot is linked here and made ET_SCE_EXEC, which the kernel loads at its link
@@ -13,6 +13,10 @@ from project_brand import normalize_marker
 EBOOT_BASE=0x1100000000
 ROOT=pathlib.Path(__file__).resolve().parents[1];sdk=ROOT/'.deps/sdk/OpenOrbis/PS4Toolchain'
 parser=argparse.ArgumentParser()
+# #354: the param.sfo Neo bit is on by default: a PS4 Pro runs the title in Neo mode and the overlay's PS4 PRO MODE
+# picks 4 or 2 shader engines; a base PS4 has no Neo mode (docs/PS4_PRO_NEO.md). --no-neo builds without the bit.
+parser.add_argument('--no-neo',dest='neo',action='store_false',
+                    help='leave the param.sfo PS4 Pro (Neo) bit off: a Pro runs the title in base mode')
 parser.add_argument('--app-version',default='04.02',help='SFO and boot-selector version (NN.NN)')
 parser.add_argument('--runtime-outside-package',action='store_true',
                     help='development builds only: a package without the runtime (upload it with upload-hardware.py)')
@@ -98,6 +102,10 @@ sink_obj=work/'sink.o';run([*flags,'-I'+str(ROOT/'native'),'-DPW_SINK_MAX_DUMPS=
 pad=work/'hw_pad.o';run([*flags,'-c',ROOT/'native/hw_pad.c','-o',pad])
 # W236: the control overlay (L3+R3), driven by the pad thread and drawn by the sink
 overlay_obj=work/'hw_overlay.o';run([*flags,'-I'+str(ROOT/'native'),'-c',ROOT/'native/hw_overlay.c','-o',overlay_obj])
+# Per-EXE CPUID identity: HDE32 decodes loaded PE32 code before marking exact CPUID sites as same-size UD2 traps.
+hde32_obj=work/'hde32.o';run([*flags,'-I'+str(ROOT/'third_party/hde32'),'-c',ROOT/'third_party/hde32/hde32.c','-o',hde32_obj])
+cpu_profile_obj=work/'pw_cpu_profile_runtime.o';run([*flags,'-I'+str(ROOT/'platform/ps4'),'-I'+str(ROOT/'third_party/hde32'),
+    '-c',ROOT/'platform/ps4/pw_cpu_profile_runtime.c','-o',cpu_profile_obj])
 # PS4 Home-screen tiles (docs/HOME_TILES.md): the manager Big Picture calls to install and remove a game's tile,
 # and the generator of the tile's package, with the game's name and picture (native/home_link_pkg.c,
 # LGPL-3.0-or-later, from LibOrbisPkg), and the tile's picture for the start screen (native/home_link_cover.c, the
@@ -136,6 +144,10 @@ for stage in ('vert','frag'):
 # with FLAT instructions (hw_sink_gpu.c pipeline_init)
 run([vk/'host-tools/bin/glslang','-V','--target-env','vulkan1.1','-DPOOL_ONLY','--vn','screen_frag_pool',
      '-o',shader_dir/'screen_frag_pool.h',sink_gpu_dir/'screen.frag'])
+# ESCALADO: and with the overlay's filters for image layers (bilinear, FSR1 EASU, EASU with RCAS), a pipeline of its own
+# that hw_sink_gpu.c checks for FLAT apart, so nearest keeps the shader above
+run([vk/'host-tools/bin/glslang','-V','--target-env','vulkan1.1','-DFILTERS','--vn','screen_frag_filter',
+     '-o',shader_dir/'screen_frag_filter.h',sink_gpu_dir/'screen.frag'])
 # Frame generation (docs/FRAME_GENERATION.md): its compute passes, precompiled like the sink's shaders (no GLSL
 # compiler at run time); hw_sink_gpu.c includes framegen.inc.c, which includes these headers
 for fg_pass in ('capture','coarse','fine','blend'):
@@ -166,6 +178,16 @@ if not text.startswith('SECTIONS\n{'):raise SystemExit('unexpected SDK link.x st
 text='SECTIONS\n{\n\t. = 0x%x;\n\tHIDDEN(__dso_handle = .);\n'%EBOOT_BASE+text[len('SECTIONS\n{'):]
 link_script.write_text(text)
 command=base['bootstrap_command'].copy();command[command.index('-o')+1]=str(work/'wine.elf')
+# The CPU-profile runtime and its HDE32 decoder are linked into the proven boot
+# probe, but the hardware image builds its own copies with the final hardware
+# flags below. Older cached link reports can also retain copies from the boot
+# work directory, so remove every inherited copy before adding the hardware
+# objects. Otherwise a reused build workspace links the same global symbols
+# twice (or mixes objects built with different flags).
+command=[arg for arg in command if not (
+    pathlib.PurePosixPath(arg).name in ('pw_cpu_profile_runtime.o','hde32.o')
+    and '/build/' in arg
+)]
 system_original=str(ROOT/'build/wine-boot/system.o')
 if command.count(system_original)!=1:raise SystemExit('Expected one proven Wine system object in link')
 command=[str(ROOT/telemetry_build['object']) if arg==system_original else arg for arg in command]
@@ -220,7 +242,7 @@ command[1:1]=['--wrap=sceKernelMapDirectMemory',str(map_hint)]
 # 05.17: the stall sampler (platform/ps4/pw_stall_sample.c): SIGPROF to running Wine threads, only with
 # /data/orbisdesk/stallsample.on (native/wine_hardware.c sets PW_STALLSAMPLE)
 stall_sample=work/'pw_stall_sample.o';run([*flags,'-c',ROOT/'platform/ps4/pw_stall_sample.c','-o',stall_sample])
-command[1:1]=[str(stall_sample)]
+command[1:1]=[str(stall_sample),str(cpu_profile_obj),str(hde32_obj)]
 command[command.index('--script')+1]=str(link_script)
 first_lib=next(i for i,arg in enumerate(command) if arg.startswith('-L'))
 command[first_lib:first_lib]=[str(dl_override),str(vk_probe),str(vk_runtime),str(sink_gpu),'--whole-archive',*map(str,mesa_libs),'--no-whole-archive',
@@ -417,6 +439,8 @@ shutil.copyfile(ROOT/'out/wowprospero-ps4/x86_64-windows/wowprospero.dll',prefix
 # wowprospero.dll as fallback (tools/build-wow64native-ps4.py); this wow64.dll replaces the one above.
 native_cpu=json.loads((ROOT/'out/wow64native-ps4/manifest.json').read_text())
 if native_cpu['builder_sha256']!=sha(ROOT/'tools/build-wow64native-ps4.py'):raise SystemExit('wow64native differs from its builder')
+if native_cpu['qpc_source_sha256']!=sha(ROOT/'platform/ps4/pw_wow64_qpc.inc.c'):
+    raise SystemExit('WoW64 fast crossings source changed after staging the CPU provider')
 for e in native_cpu['modules'].values():
     source=ROOT/'out/wow64native-ps4'/e['path'];copy_verified(source,data/'wine/lib/wine/x86_64-windows'/source.name,e['sha256'])
 shutil.copyfile(ROOT/'out/wow64native-ps4/x86_64-windows/wow64native.dll',prefix/'drive_c/windows/system32/wow64native.dll')
@@ -459,6 +483,31 @@ for key,e in dxvk['files'].items():
     # to create swap chains for DXVK devices in explorer's process; 05.90: x32 too, for the 32-bit
     # guests of explorer's 32-bit world (Far Cry 3 DX11), whose builtin i386 dxgi is the hardware one
     if key in ('x64/dxgi.dll','x32/dxgi.dll'):copy_verified(ROOT/'out/dxvk'/e['path'],folder/'dxvk_dxgi.dll',e['sha256'])
+dxvk_alternate_root=ROOT/'out/dxvk-alternate'
+dxvk_alternate=json.loads((dxvk_alternate_root/'manifest.json').read_text())
+dxvk_alternate_pin=json.loads((ROOT/'product-assets.lock.json').read_text())['downloads']['dxvk-alternate']
+if (dxvk_alternate['builder_sha256']!=sha(ROOT/'tools/stage-dxvk-alternate.py') or
+        dxvk_alternate['version']!='3.1.1' or dxvk_alternate['archive_sha256']!=dxvk_alternate_pin['sha256'] or
+        {k.replace('dxvk_dxgi.dll','dxgi.dll') for k in dxvk_alternate['files']}!=set(dxvk['files'])):  # its dxgi is dxvk_dxgi.dll
+    raise SystemExit('Alternate DXVK manifest differs from its pinned recipe')
+for key,entry in dxvk_alternate['files'].items():
+    arch,name=key.split('/')
+    folder=prefix/'drive_c/windows'/('system32' if arch=='x64' else 'syswow64')/'orbis-dxvk-3.1.1'
+    folder.mkdir(parents=True,exist_ok=True)
+    copy_verified(dxvk_alternate_root/key,folder/name,entry['sha256'])
+# W303 06.36: dxvk-gplasync 2.7.1-1 and 3.1.1-1 (tools/stage-dxvk-async.py), per-game choices beside 3.1.1
+dxvk_async=json.loads((ROOT/'out/dxvk-async/manifest.json').read_text())
+dxvk_async_pins=json.loads((ROOT/'product-assets.lock.json').read_text())['downloads']
+if (dxvk_async['builder_sha256']!=sha(ROOT/'tools/stage-dxvk-async.py') or
+        {v:b['archive_sha256'] for v,b in dxvk_async['versions'].items()}!=
+        {v+'-async':dxvk_async_pins['dxvk-async-'+v]['sha256'] for v in ('2.7.1','3.1.1')}):
+    raise SystemExit('dxvk-async differs from its stager or its pins')
+for version,block in dxvk_async['versions'].items():
+    for key,entry in block['files'].items():
+        arch,name=key.split('/')
+        folder=prefix/'drive_c/windows'/('system32' if arch=='x64' else 'syswow64')/('orbis-dxvk-'+version)
+        folder.mkdir(parents=True,exist_ok=True)
+        copy_verified(ROOT/'out/dxvk-async'/version/key,folder/name,entry['sha256'])
 # alpha-4: vkd3d-proton (tools/stage-vkd3d-proton.py) as the native d3d12/d3d12core of 64-bit programs, chosen by
 # user.reg DllOverrides below: Direct3D 12 for every program, not only those that carry their own copy (VF3 recomp).
 # Its swap chains go through DXVK's dxgi (tools/build-dxgi-hw.py); x86 is not staged (the stager says why).
@@ -552,6 +601,10 @@ for e in gui['modules'].values():
 for name in ('gui-window64.exe','gui-text64.exe'):
     copy_verified(ROOT/gui['targets'][name]['path'],prefix/'drive_c/orbis'/name,gui['targets'][name]['sha256'])
 stage_fonts(ROOT,ROOT/'out/wine-gui',gui['fonts'],prefix)
+# 2026-12-14: Times New Roman's metric twin, Liberation Serif 2.1.5 (tools/wine_fonts.py stage_liberation_serif;
+# GOG Diablo's menus). Pinned in product-assets.lock.json; SIL OFL 1.1, its LICENSE to Fonts\licenses.
+liberation_spec=json.loads((ROOT/'product-assets.lock.json').read_text())['downloads']['liberation-fonts']
+liberation_fonts=stage_liberation_serif(ROOT/liberation_spec['path'],liberation_spec['sha256'],prefix)
 # W116: the same window fixture as a PE32 (i386), the first 32-bit GUI program under WoW64
 # (wowprospero) on hardware; opened from the desktop it relaunches the title (kernelbase).
 gui32=work/'gui-window32.exe'
@@ -620,6 +673,7 @@ shutil.copyfile(work/'separate_probe64.exe',prefix/'drive_c/orbis/separate_probe
 # updates); C:\orbis\padmaps-default holds the shipped ones, which its DEFAULT action restores (native/hw_overlay.c).
 (prefix/'drive_c/orbis/padmaps').mkdir(exist_ok=True)
 (prefix/'drive_c/orbis/padmaps-default').mkdir(exist_ok=True)
+shutil.copyfile(ROOT/'fixtures/cpu-profiles.txt',prefix/'drive_c/orbis/cpu-profiles.txt')
 for profile in sorted((ROOT/'fixtures/padmaps').glob('*.ini')):
     shutil.copyfile(profile,prefix/'drive_c/orbis/padmaps'/profile.name)
     shutil.copyfile(profile,prefix/'drive_c/orbis/padmaps-default'/profile.name)
@@ -812,6 +866,17 @@ for proof in ('out/explorer-hw/manifest.json','out/wfm/manifest.json'):
 for target in (data/'wine/lib/wine/x86_64-windows/explorer.exe',prefix/'drive_c/windows/explorer.exe',
                prefix/'drive_c/windows/system32/explorer.exe'):
     copy_verified(ROOT/'out/explorer-hw'/explorer['path'],target,explorer['sha256'])
+# Issue #289: the hardware shell32 Run dialog resolves a command line into its executable and
+# arguments; the generated overlay changes only dialogs.c from the pinned Wine build.
+shell32_build=json.loads((ROOT/'out/shell32-hw/manifest.json').read_text())
+if shell32_build.get('builder_sha256')!=sha(ROOT/'tools/build-shell32-hw.py'):
+    raise SystemExit('shell32 differs from its builder')
+if shell32_build.get('wine_commit')!=wine_commit:
+    raise SystemExit('shell32 was built from a different Wine revision')
+shell32=shell32_build['shell32']
+for target in (data/'wine/lib/wine/x86_64-windows/shell32.dll',
+               prefix/'drive_c/windows/system32/shell32.dll'):
+    copy_verified(ROOT/'out/shell32-hw'/shell32['path'],target,shell32['sha256'])
 # W058: WFM, the Winlator File Manager (tools/build-wfm.py), in system32 (alpha-1: without libcdio.dll).
 wfm_files=json.loads((ROOT/'out/wfm/manifest.json').read_text())['files']
 if 'libcdio.dll' in wfm_files:raise SystemExit('out/wfm still has libcdio.dll: rerun tools/build-wfm.py (alpha-1 licences)')
@@ -875,7 +940,7 @@ for name,e in guest32['modules'].items():
 # W303: every unpatched module this builder takes from the host tree (here and below), made first: a cleaned
 # host tree (one rebuild with -ffile-prefix-map) only has what the closure and the stagers built
 HOST_TREE_MODULES=[f'dlls/{stem}/x86_64-windows/{stem}.dll' for stem in
-                   ('winevulkan','vulkan-1','winhttp','jsproxy','avrt','dxgi','d3dcompiler_47','dwmapi','wined3d')]
+                   ('winevulkan','vulkan-1','winhttp','jsproxy','avrt','dxgi','d3dcompiler_47','dwmapi','wined3d','shell32')]
 HOST_TREE_MODULES+=[f'dlls/{stem}/i386-windows/{stem}.dll' for stem in ('d3dcompiler_47','dwmapi')]
 require_host_targets(HOST_TREE_MODULES)
 vulkan_files={}
@@ -1156,6 +1221,15 @@ def set_registry_default(text,key,value):
 for scheme in ('http','https'):
     key='Software\\\\Classes\\\\'+scheme+'\\\\shell\\\\open\\\\command'
     system_text=set_registry_default(system_text,key,r'"C:\Program Files\SeaMonkey\seamonkey.exe" -no-remote -profile "C:\users\orbis\AppData\Roaming\Mozilla\SeaMonkey\Profiles\orbis" "%1"')
+# Epic games: Fallout: New Vegas (and other EOS titles) start only when the Epic Games Launcher's URL scheme is
+# registered (Legendary's wiki, Fallout-New-Vegas); without it FalloutNV.exe exits at once with status 0. Only the
+# key must exist: it opens nothing (no shell\open\command), so a game asking the launcher to restart it gets no
+# handler. It carries values, so the console's merge adds it to a system.reg made by an earlier package
+# (native/wine_hardware.c merge_system_reg skips value-less keys).
+for view in ('Software\\\\Classes','Software\\\\Classes\\\\Wow6432Node'):
+    key=view+'\\\\com.epicgames.launcher'
+    if '['+key+']' in system_text or '['+key+' ' in system_text:raise SystemExit('Epic URL scheme key already exists: '+key)
+    system_text+='\n['+key+']\n@="URL:com.epicgames.launcher Protocol"\n"URL Protocol"=""\n'
 # alpha-1: the build PC's name out of the shipped registry (the prefix was made on the host)
 system_text=rename_host(system_text,'system.reg',{'ComputerName':'ORBISDESK','Hostname':'orbisdesk'})
 system_text=orbis_profile(system_text,'system.reg')
@@ -1200,11 +1274,11 @@ text=text[:overrides]+'"dxgi"="native,builtin"\n'+text[overrides:]
 # its default list (pulse, alsa, oss, coreaudio) has none that exists here.
 if '[Software\\\\Wine\\\\Drivers]' in text:raise SystemExit('user.reg: unexpected Drivers key')
 text+='\n[Software\\\\Wine\\\\Drivers] 1793390636\n#time=1dd68a9cb52bf36\n"Audio"="ps4"\n'
-# DMC HD Collection (05.54): the PS4 runtime ships the FFmpeg-backed winedmo ASF reader, not Wine's
-# GStreamer byte-stream handler. A fresh prefix must therefore route ASF files to winedmo even when
-# no per-title setting exists; otherwise MFCreateSourceReaderFromURL selects an unavailable GStreamer
-# handler and DMC dereferences a null source reader. Existing prefixes receive this build-owned key
-# through upload-hardware.py's normal user.reg merge.
+# The PS4 runtime ships FFmpeg-backed winedmo readers for ASF/WMV and MP4/H.264, not Wine's
+# GStreamer byte-stream handler. A fresh prefix must therefore route these formats to winedmo even
+# when no per-title setting exists; otherwise MFCreateSourceReaderFromURL selects an unavailable
+# GStreamer handler. Existing prefixes receive this build-owned key through upload-hardware.py's
+# normal user.reg merge.
 if '[Software\\\\Wine\\\\MediaFoundation]' in text:
     raise SystemExit('user.reg: unexpected MediaFoundation key')
 text+='\n[Software\\\\Wine\\\\MediaFoundation] 1793390636\n#time=1dd68a9cb52bf36\n"DisableGstByteStreamHandler"=dword:00000001\n'
@@ -1581,7 +1655,9 @@ print(json.dumps({'identity_stripped':len(stripped['identity'])}))
 # maps it from there, and native/pop_wine_child.c opens lib/wine/x86_64-windows/ntdll.dll by path. comctl32_v6
 # stays too: Wine loads it by that name only from the builtin folder (see its staging above), so a prefix copy
 # (a reused local runtime folder had one) must never stand in for it.
-KEEP_LIBRARY_COPY={'ntdll.dll','apisetschema.dll','comctl32_v6.dll'}  # opened only from lib/wine
+# PCSX2's Qt qwindows.dll imports SkipPointerFrameMessages, available in the patched PE64 user32. Keep that
+# builtin ahead of the older prefix copy; the other entries are opened only from lib/wine.
+KEEP_LIBRARY_COPY={'ntdll.dll','apisetschema.dll','comctl32_v6.dll','user32.dll'}
 # A module whose Unix library is linked into the ELF stays too: platform/ps4/pw_wine_unixlibs.c finds
 # it by the unix_path Wine sets only for a builtin loaded from lib/wine. 04.42 and 04.43 loaded win32u
 # from system32 with no Unix side ("PWBOOT static_unixlib .../win32u.so" never logged): conhost crashed
@@ -1598,6 +1674,14 @@ for arch,windows in (('x86_64-windows','system32'),('i386-windows','syswow64')):
         if (module.is_file() and not keep_library_copy(module.name) and twin.is_file()
                 and twin.read_bytes()==module.read_bytes()):
             module.unlink();library_copies_removed.append(module.relative_to(data).as_posix())
+# The sealed prefix may already contain an older user32 in lib/wine. Reapply the freshly-built PE64 after pruning
+# so the package cannot silently keep that stale file when adding the Qt compatibility API.
+gui_user32=gui['modules']['user32.dll']
+copy_verified(ROOT/'out/wine-gui'/gui_user32['path'],
+             data/'wine/lib/wine/x86_64-windows/user32.dll',gui_user32['sha256'])
+qt_user32=data/'wine/lib/wine/x86_64-windows/user32.dll'
+if not qt_user32.is_file() or b'SkipPointerFrameMessages' not in qt_user32.read_bytes():
+    raise SystemExit('Qt compatibility: the patched x64 user32 builtin must be shipped from lib/wine')
 print(json.dumps({'library_copies_removed':len(library_copies_removed),
                   'mb':round(sum((prefix/'drive_c/windows'/('system32' if p.split('/')[3]=='x86_64-windows' else 'syswow64')/p.split('/')[-1]).stat().st_size
                                  for p in library_copies_removed)/2**20,1)}))
@@ -1712,10 +1796,32 @@ install_text+=''.join(install_line('P',p) for p in CONSOLE_OWNED_FILES)
 install_text+=''.join(install_line('V',v) for v in vcrt_files)
 install_text+=''.join(install_line('D',d) for d in runtime_directories)
 install_text+=''.join(install_line('F','%s %d %s'%(e['sha256'],e['bytes'],path)) for path,e in runtime_files.items())
+# The package carries the runtime as one file, runtime.pack, holding each distinct content once (an L line: its
+# SHA-256 and offset), not as 3,800 files: the package's file system rounds every file up to a 64 KB block (about
+# 170 MB over the runtime's small files), and about 110 MB are the same bytes under a second name (Wine Mono's
+# 4.5 and gac assemblies, the VC++ fallback copies, the .nls tables, the dxvk_ DLLs). The launcher copies each
+# file out of the pack by its range and checks its SHA-256 (native/hw_install.h). The registry files stay files
+# of their own: the launcher merges each one from the package in place (hw_install_user_reg, and the system.reg
+# merge that keeps installed programs' keys, hw_install_system_reg), never through the copy.
+PACK_IN_PLACE={'wine-prefix/user.reg','wine-prefix/system.reg'}
+for path in PACK_IN_PLACE:
+    if path not in runtime_files:raise SystemExit('runtime file the launcher reads in place is missing: '+path)
+runtime_pack=work/'runtime.pack';packed_at={};pack_bytes=0
+if not args.runtime_outside_package:
+    with runtime_pack.open('wb') as pack:
+        for path,e in runtime_files.items():
+            if path in PACK_IN_PLACE or e['sha256'] in packed_at:continue
+            body=(data/path).read_bytes()
+            if hashlib.sha256(body).hexdigest()!=e['sha256']:raise SystemExit('runtime file changed while packing: '+path)
+            packed_at[e['sha256']]=pack_bytes;pack.write(body);pack_bytes+=len(body)
+install_text+=''.join(install_line('L','%s %d'%(digest,offset)) for digest,offset in packed_at.items())
 install_text+=''.join(install_line('O',o) for o in obsolete_files)
 install_txt=work/'install.txt';install_txt.write_bytes(install_text.encode('utf-8'))
 embedded={} if args.runtime_outside_package else {
-    **{'runtime/'+path:data/path for path in runtime_files},'runtime/install.json':install_json,'runtime/install.txt':install_txt}
+    'runtime/runtime.pack':runtime_pack,**{'runtime/'+path:data/path for path in sorted(PACK_IN_PLACE)},
+    'runtime/install.json':install_json,'runtime/install.txt':install_txt}
+print(json.dumps({'runtime_pack_mb':round(pack_bytes/2**20,1),'runtime_pack_contents':len(packed_at),
+                  'runtime_files':len(runtime_files),'duplicate_mb':round((install['bytes']-pack_bytes)/2**20,1)}))
 # alpha-1: nothing of the build PC in what ships. Its checkout and home paths (compilers' __FILE__ and debug
 # strings: -ffile-prefix-map in the builders) and its user's profile, in the runtime and the ELF.
 identity_hits=[]
@@ -1743,14 +1849,19 @@ if home_manifest.is_file():
     home_tiles['generator_files']=forwarders['generator_files']
 elif args.home_forwarder=='build':
     raise SystemExit('--home-forwarder build: tools/build-home-forwarder.py left no out/home-forwarder/manifest.json')
-pkg=package_app(ROOT,app,out,'OrbisDesk','ORBW00002',content,version=args.app_version,filename='OrbisDesk.pkg',extra=embedded)
-manifest={'build':'W303','app_version':args.app_version,'title_id':'ORBW00002','package':str(pkg.relative_to(ROOT)),'package_sha256':sha(pkg),
+pkg=package_app(ROOT,app,out,'OrbisDesk','ORBW00002',content,version=args.app_version,filename='OrbisDesk.pkg',extra=embedded,
+                attribute=SFO_ATTRIBUTE_NEO if args.neo else 0)  # #354: PS4 Pro Neo mode unless --no-neo
+manifest={'build':'W303','app_version':args.app_version,'sfo_neo':args.neo,'title_id':'ORBW00002','package':str(pkg.relative_to(ROOT)),'package_sha256':sha(pkg),
     'package_bytes':pkg.stat().st_size,'eboot_sha256':sha(app/'eboot.bin'),'base_wine_elf_sha256':base['bootstrap_sha256'],
     'wine_commit':wine_commit,'prefix_package':verified,'hardware_status':'pending','Wine_booted':False,
     'runtime_root':str(data.relative_to(ROOT)),
     'directories':runtime_directories,'runtime_files':runtime_files,
     'source_hashes':{str(p.relative_to(ROOT)):sha(p) for p in (ROOT/'native/wine_hardware.c',ROOT/'native/hw_text.h',ROOT/'platform/ps4/pw_wine_fs.c',ROOT/'platform/ps4/pw_wine_platform.c',
-        ROOT/'native/wine_boot.c',ROOT/'native/hw_pad.c',ROOT/'native/hw_overlay.c',ROOT/'platform/ps4/pw_wine_sink_ps4.c',ROOT/'tools/build-wine-hardware.py',ROOT/'tools/orbis_package.py',ROOT/'native/hw_install.h',ROOT/'tools/console_state.py')},
+        ROOT/'native/wine_boot.c',ROOT/'native/hw_pad.c',ROOT/'native/hw_overlay.c',ROOT/'platform/ps4/pw_wine_signals.c',ROOT/'platform/ps4/pw_cpu_profiles.h',
+        ROOT/'platform/ps4/pw_cpu_profile_runtime.h',ROOT/'platform/ps4/pw_cpu_profile_runtime.c',ROOT/'fixtures/cpu-profiles.txt',ROOT/'third_party/hde32/LICENSE.txt',
+        ROOT/'third_party/hde32/hde32.c',ROOT/'third_party/hde32/hde32.h',ROOT/'third_party/hde32/table32.h',
+        ROOT/'platform/ps4/pw_wine_sink_ps4.c',ROOT/'tools/build-wowprospero-ps4.py',ROOT/'tools/build-wow64-world-ps4.py',ROOT/'tools/build-wine-hardware.py',
+        ROOT/'tools/orbis_package.py',ROOT/'native/hw_install.h',ROOT/'tools/console_state.py')},
     'link_command':command,'eboot_base':hex(EBOOT_BASE),'drive_mounts':{'dosdevices/c:':'../drive_c','dosdevices/z:':'../..'},
     'expected_result':'reports/increment15/native-prefix-console32/result.txt'}
 # Reference directory naming differs in older evidence; the canonical increment11
@@ -1765,7 +1876,8 @@ manifest['user_reg_reset']=user_reg_reset
 manifest['vcrt_fallback']={'doc':'docs/VCRUNTIME_FALLBACK.md','files':vcrt_files,'copies':VCRT_FALLBACK_DIR,
     'list':VCRT_FALLBACK_LIST,'list_sha256':runtime_files[VCRT_FALLBACK_LIST]['sha256'],
     'rule':'a prefix copy that is not a Wine builtin is kept; a missing one is restored from the copies on every start'}
-manifest['runtime_embedded']={'embedded':not args.runtime_outside_package,'install_json':'runtime/install.json','install_json_sha256':sha(install_json),'files':len(runtime_files),'bytes':install['bytes']}
+manifest['runtime_embedded']={'embedded':not args.runtime_outside_package,'install_json':'runtime/install.json','install_json_sha256':sha(install_json),'files':len(runtime_files),'bytes':install['bytes'],
+    'pack':{'path':'runtime/runtime.pack','bytes':pack_bytes,'contents':len(packed_at),'in_place':sorted(PACK_IN_PLACE)}}
 manifest['performance_diagnostics']={'enabled':args.performance_diagnostics,
     'empty_submit':'asynchronous GFX flush CS, original CPU fallback for other queues or explicit control',
     'cpu_control_file':'/data/orbisdesk/perf-empty-submit-cpu.txt',
@@ -1777,6 +1889,8 @@ manifest['performance_diagnostics']={'enabled':args.performance_diagnostics,
 manifest['source_hashes']['native/wine_vk_runtime.c']=sha(ROOT/'native/wine_vk_runtime.c')
 for source in ('platform/ps4/pw_overlay_profiles.h','native/hw_overlay_profiles.inc.c','native/hw_overlay_profiles_draw.inc.c','native/hw_pad_remap.h'):
     manifest['source_hashes'][source]=sha(ROOT/source)
+manifest['shell32_build']=shell32_build
+manifest['source_hashes']['tools/build-shell32-hw.py']=sha(ROOT/'tools/build-shell32-hw.py')
 manifest['overlay_profiles']={'selector':True,'offline_editing':True,'history_entries':128,
     'saved_preference_slots':64,'internal_executables_filtered':True,'file_browser':False,
     'renderer_application':'next executable start','runtime_settings':'apply only for current runtime owner',

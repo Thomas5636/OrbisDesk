@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Steam client title (ORBS00001) from S4 on (docs/STEAM_S4.md): S3's sign-in, then the user's
 // library as a list to install from. native/steam/steam_s3.cpp stays as S3 was accepted.
-// The user signs in on the console, scanning the code with the Steam app on their phone; this title
-// never sees a password. Steps, each logged as a PWSTEAM line:
+// The user signs in on the console, scanning the code with the Steam app on their phone, or (SQUARE on
+// the QR screen) with the account name and password typed on the on-screen keyboard: the password goes
+// to Steam encrypted with Steam's key and is wiped at once; it is never saved or logged. Steps, each
+// logged as a PWSTEAM line:
 //   1. clock, CA bundle and the network (as S2);
 //   2. the screen and the pad (native/steam/steam_ui.c);
 //   3. once per console, a notice that this is an unofficial client the user accepts with X;
 //   4. a saved session (native/steam/steam_session.cpp) is restored: kept as is while its access
 //      token lasts, renewed through the CM otherwise; a revoked one is deleted;
-//   5. without one, Playden's AuthClient signs in by QR code (IAuthenticationService); the session is
-//      saved sealed, by the user's choice ("stay signed in");
+//   5. without one, Playden's AuthClient signs in by QR code, or by account name and password with
+//      Steam Guard's approval or code (IAuthenticationService); the session is saved sealed, by the
+//      user's choice ("stay signed in");
 //   6. the owned games (GetOwnedGames), the account's licenses (CM) and the PICS app info of each game.
 //      The list goes to a file of its own, never to the log;
 //   7. the games with Windows content as a list (up and down, X installs, O exits, triangle signs out);
@@ -19,11 +22,13 @@
 // token, sign-in link or game. A line holding any of this run's secrets is withheld whole.
 // Host: steam_client; buttons from stdin ("x", "o", "t", "u", "d").
 #include <errno.h>
+#include <ctype.h>
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -48,6 +53,7 @@
 #include <vector>
 
 #include <mbedtls/x509_crt.h>
+#include <mbedtls/sha256.h>
 
 #include "steam/backend/app_info.h"
 #include "steam/backend/auth_client.h"
@@ -55,6 +61,7 @@
 #include "steam/backend/cm_client.h"
 #include "steam/backend/family_groups.h"
 #include "steam/backend/http_client.h"
+#include "steam/backend/json.h"
 #include "steam/backend/library_client.h"
 #include "steam/backend/native_network.h"
 #include "steam/backend/ws_client.h"
@@ -84,6 +91,12 @@
 #define DATA_DIR "/data/orbisdesk/steam"
 #define LIBRARY_FILE "/data/orbisdesk/steam-library.txt"
 #define GAMES_DIR "/data/orbisdesk/steam-games"
+// The Epic Games Store (native/epic): only inside OrbisDesk, where its games can be added to the library
+#define EPIC_STORE 1
+#define EPIC_DIR "/data/orbisdesk/epic"
+// GOG (native/gog): the same, beside Epic
+#define GOG_STORE 1
+#define GOG_DIR "/data/orbisdesk/gog"
 #elif !defined(STEAM_HOST)
 #include <orbis/Sysmodule.h>
 #include <orbis/libkernel.h>
@@ -95,6 +108,14 @@
 #define LIBRARY_FILE "/data/orbisdesk/steam-library.txt"
 #define GAMES_DIR "/data/orbisdesk/steam-games"
 #else
+#ifdef ORBISDESK_EPIC  // host checks of the Epic glue
+#define EPIC_STORE 1
+#define EPIC_DIR "epic-data"
+#endif
+#ifdef ORBISDESK_GOG  // host checks of the GOG glue
+#define GOG_STORE 1
+#define GOG_DIR "gog-data"
+#endif
 #define STEAM_LOG "steam-client.txt"
 #define STEAM_LOG_PREVIOUS "steam-client.prev.txt"
 #define CA_BUNDLE "cacert.pem"
@@ -107,6 +128,21 @@
 #else
 #define CLIENT_VERSION "S4"
 #endif
+#ifdef EPIC_STORE
+#include "epic_account.h"
+#include "epic_install.h"
+#include "epic_launch.h"
+#include "epic_details.h"
+#include "platform/secret.h"
+#endif
+#ifdef GOG_STORE
+#include "gog_account.h"
+#include "gog_details.h"
+#include "gog_install.h"
+#include "gog_redist.h"
+#include "gog_signin.h"
+#include "platform/secret.h"
+#endif
 
 namespace steam = playden::steam;
 namespace {
@@ -114,6 +150,7 @@ namespace {
 int log_fd = -1;
 std::mutex secrets_mutex;
 std::vector<std::string> secrets;  // this run's account name and tokens: no log line may hold them
+constexpr char kValveClientFolder[] = "/data/orbisdesk/steam-client/client";
 
 void Secret(const std::string& value) {
   if (value.size() < 3) return;
@@ -284,7 +321,8 @@ constexpr char kNoticePage[] =
     "THIS IS AN UNOFFICIAL CLIENT. IT IS NOT MADE OR APPROVED BY VALVE.\n"
     "USING IT WITH YOUR ACCOUNT MAY GO AGAINST THE STEAM SUBSCRIBER AGREEMENT. VALVE MAY LIMIT OR "
     "SUSPEND THE ACCOUNT. YOU USE IT AT YOUR OWN RISK.\n"
-    "YOU SIGN IN WITH A QR CODE AND THE STEAM APP ON YOUR PHONE. THIS CLIENT NEVER SEES YOUR PASSWORD.\n"
+    "YOU SIGN IN WITH A QR CODE AND THE STEAM APP ON YOUR PHONE. OR WITH YOUR ACCOUNT NAME AND PASSWORD: "
+    "THE PASSWORD GOES TO STEAM ENCRYPTED AND IS NEVER SAVED.\n"
     "THE SESSION IS KEPT ENCRYPTED ON THIS CONSOLE. ANYONE WHO COPIES THE FOLDER /DATA/ORBISDESK/STEAM "
     "CAN USE IT. TRIANGLE IN THE LIBRARY SIGNS OUT AND DELETES IT."
     PAGE_FOOTER "X: ACCEPT     O: EXIT";
@@ -292,8 +330,9 @@ constexpr char kQrPage[] =
     "SIGN IN TO STEAM\n"
     "ON YOUR PHONE OPEN THE STEAM APP: STEAM GUARD - SCAN A QR CODE.\n"
     "SCAN THIS CODE AND CONFIRM THE SIGN-IN ON THE PHONE.\n"
-    "THE CODE RENEWS ITSELF WHILE THIS SCREEN IS OPEN."
-    PAGE_FOOTER "O: CANCEL";
+    "THE CODE RENEWS ITSELF WHILE THIS SCREEN IS OPEN.\n"
+    "NO PHONE AT HAND: SQUARE SIGNS IN WITH THE ACCOUNT NAME AND PASSWORD."
+    PAGE_FOOTER "O: CANCEL     SQUARE: ACCOUNT NAME AND PASSWORD";
 
 enum Outcome { kPass = 0, kFail = 1, kDeclined = 3 };
 
@@ -354,7 +393,8 @@ std::optional<playden::StoredSession> Restore(Context& context, const orbisdesk:
   Secret(saved.refresh_token);
   Secret(saved.access_token);
   for (;;) {
-    steam_ui_show("STEAM\nRESTORING THE SAVED SESSION...", nullptr);
+    // ORBISDESK above: the client also opens for Epic and GOG games (2026-12-17)
+    steam_ui_show("ORBISDESK\nRESTORING THE SAVED LAUNCHERS SESSIONS...", nullptr);
     const std::atomic<bool> cancel{false};
     auto restored = context.auth->Restore(saved, cancel);
     note("PWSTEAM session restore error=%s", AuthErrorName(restored.error));
@@ -386,19 +426,156 @@ std::optional<playden::StoredSession> Restore(Context& context, const orbisdesk:
   }
 }
 
-// A sign-in by QR code. None when the user cancels or gives up.
+// The on-screen keyboard of the non-Steam game screens (steam_nonsteam_ui.inc.cpp, included further down).
+bool Keyboard(const std::string& field, const bp::Cover& cover, std::string* text, std::size_t most,
+              bool secret = false, const char* label = nullptr);
+
+// The keyboard's cover beside the sign-in fields: Steam's placeholder.
+bp::Cover SignInCover() {
+  bp::Cover cover;
+  cover.name = "Steam";
+  return cover;
+}
+
+// Steam Guard's page for `prompt`, and whether X types a code on it.
+std::string GuardPage(const steam::GuardPrompt& prompt, bool* typed) {
+  using Kind = steam::GuardPromptKind;
+  std::string domain = prompt.email_domain;
+  for (auto& c : domain) c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
+  const std::string at = domain.empty() ? "" : " AT " + domain;
+  const Kind code_kind = prompt.kind == Kind::kApproval ? prompt.code_kind : prompt.kind;
+  *typed = prompt.kind != Kind::kApproval || prompt.code_allowed;
+  std::string text = "STEAM GUARD\n";
+  if (prompt.code_rejected) text += WARN_LINE "STEAM DID NOT ACCEPT THAT CODE.\n";
+  if (prompt.kind == Kind::kApproval)
+    text += domain.empty() || (prompt.code_allowed && code_kind == Kind::kEmailCode)
+                ? "APPROVE THE SIGN-IN IN THE STEAM APP ON YOUR PHONE.\n"
+                : "APPROVE THE SIGN-IN FROM THE EMAIL STEAM SENT TO YOUR ADDRESS" + at + ".\n";
+  if (*typed)
+    text += code_kind == Kind::kEmailCode
+                ? std::string(prompt.kind == Kind::kApproval ? "OR " : "") + "TYPE THE CODE STEAM EMAILED TO YOUR ADDRESS" + at + "."
+                : std::string(prompt.kind == Kind::kApproval ? "OR " : "") + "TYPE THE CODE THE STEAM APP SHOWS UNDER STEAM GUARD.";
+  return text + PAGE_FOOTER + (*typed ? "X: TYPE THE CODE     O: CANCEL" : "O: CANCEL");
+}
+
+// A sign-in with the account name and password (Steam Guard's approval or code after them). `account`
+// keeps the name for another try. None when the user goes back to the QR code; `retry` when they chose
+// to try the password again.
+std::optional<playden::StoredSession> PasswordSignIn(Context& context, std::string* account, bool* retry) {
+  static const char kLabel[] = "SIGN IN TO STEAM";
+  *retry = false;
+  std::string password;
+  if (!Keyboard("ACCOUNT NAME", SignInCover(), account, 64, false, kLabel) || account->empty()) return std::nullopt;
+  Secret(*account);
+  if (!Keyboard("PASSWORD", SignInCover(), &password, 128, true, kLabel) || password.empty()) {
+    steam::ZeroizeSecret(password);
+    return std::nullopt;
+  }
+  steam_ui_show("SIGN IN TO STEAM\nSIGNING IN..." PAGE_FOOTER "O: CANCEL", nullptr);
+  steam::Credentials credentials{*account, std::move(password)};
+  steam::ZeroizeSecret(password);
+  // the sign-in runs on its own thread (it waits on Steam); this one draws Steam Guard's pages and
+  // takes the code from the keyboard
+  std::mutex mutex;
+  std::optional<steam::GuardPrompt> prompt;
+  std::optional<std::string> code;
+  int prompts = 0;
+  std::atomic<bool> cancel{false}, done{false};
+  steam::AuthResult result;
+  const auto started = NowMs();
+  std::thread worker([&] {
+    result = context.auth->AuthenticateCredentials(
+        credentials, cancel,
+        [&](const steam::GuardPrompt& shown) {
+          {
+            std::lock_guard<std::mutex> lock(mutex);
+            prompt = shown;
+            ++prompts;
+          }
+          note("PWSTEAM guard prompt kind=%d code=%d rejected=%d", static_cast<int>(shown.kind),
+               shown.kind != steam::GuardPromptKind::kApproval || shown.code_allowed, shown.code_rejected);
+          steam_ui_poke();
+        },
+        [&]() -> std::optional<std::string> {
+          std::lock_guard<std::mutex> lock(mutex);
+          auto typed = std::move(code);
+          code.reset();
+          return typed;
+        });
+    done.store(true);
+    steam_ui_poke();
+  });
+  int drawn = 0;
+  bool typed = false;
+  while (!done.load()) {
+    std::optional<steam::GuardPrompt> current;
+    int count;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      current = prompt;
+      count = prompts;
+    }
+    if (count != drawn && current && !cancel.load()) {
+      steam_ui_show(GuardPage(*current, &typed).c_str(), nullptr);
+      drawn = count;
+    }
+    const unsigned button = steam_ui_wait_for(STEAM_UI_CIRCLE | STEAM_UI_CROSS, 250);
+    if (button == STEAM_UI_CIRCLE && !cancel.load()) {
+      cancel.store(true);
+      steam_ui_show("SIGN IN TO STEAM\nCANCELING...", nullptr);
+    } else if (button == STEAM_UI_CROSS && current && typed && !cancel.load()) {
+      std::string entered;
+      if (Keyboard("STEAM GUARD CODE", SignInCover(), &entered, 16, false, kLabel)) {
+        std::string clean;
+        for (const char c : entered)
+          if (!isspace(static_cast<unsigned char>(c))) clean += static_cast<char>(toupper(static_cast<unsigned char>(c)));
+        if (!clean.empty()) {
+          std::lock_guard<std::mutex> lock(mutex);
+          code = std::move(clean);
+        }
+        steam::ZeroizeSecret(clean);
+      }
+      steam::ZeroizeSecret(entered);
+      drawn = -1;  // the keyboard covered the page
+    }
+  }
+  worker.join();
+  if (code) steam::ZeroizeSecret(*code);
+  note("PWSTEAM password result=%s prompts=%d ms=%llu", AuthErrorName(result.error), prompts,
+       static_cast<unsigned long long>(NowMs() - started));
+  if (result.error == steam::AuthError::kNone && result.session) return std::move(result.session);
+  if (result.error == steam::AuthError::kCanceled) return std::nullopt;
+  std::string why;
+  switch (result.error) {
+    case steam::AuthError::kInvalidPassword: why = "STEAM DID NOT ACCEPT THAT ACCOUNT NAME AND PASSWORD."; break;
+    case steam::AuthError::kRateLimited: why = "TOO MANY SIGN-IN ATTEMPTS. WAIT A WHILE BEFORE THE NEXT ONE."; break;
+    case steam::AuthError::kSignInTimedOut: why = "THE SIGN-IN WAS NOT CONFIRMED IN TIME."; break;
+    case steam::AuthError::kSignInRefused: why = "STEAM REFUSED THIS SIGN-IN. THE QR CODE MAY STILL WORK."; break;
+    default: why = std::string("STEAM DID NOT COMPLETE THE SIGN-IN.\nERROR: ") + AuthErrorName(result.error);
+  }
+  steam_ui_show(("SIGN IN TO STEAM\n" + why + PAGE_FOOTER "X: TRY AGAIN     O: BACK TO THE QR CODE").c_str(), nullptr);
+  *retry = steam_ui_wait(STEAM_UI_CROSS | STEAM_UI_CIRCLE) == STEAM_UI_CROSS;
+  return std::nullopt;
+}
+
+// A sign-in by QR code, or (SQUARE) by account name and password. None when the user cancels or gives up.
 std::optional<playden::StoredSession> SignIn(Context& context) {
+  std::string account;  // the password sign-in's, kept for another try
   for (;;) {
-    std::atomic<bool> cancel{false}, done{false};
-    // O cancels: the UI thread latches the press, this one turns it into the sign-in's cancel flag
+    std::atomic<bool> cancel{false}, done{false}, password{false};
+    // O cancels, SQUARE leaves for the password sign-in: the UI thread latches the press, this one turns
+    // it into the sign-in's cancel flag
     std::thread watcher([&] {
       while (!done.load()) {
-        if (steam_ui_take() & STEAM_UI_CIRCLE) cancel.store(true);
+        const unsigned pressed = steam_ui_take();
+        if (pressed & STEAM_UI_SQUARE) password.store(true);
+        if (pressed & (STEAM_UI_CIRCLE | STEAM_UI_SQUARE)) cancel.store(true);
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
       }
     });
     steam_ui_started();  // network and session checked: the sign-in is the client's own screen
-    steam_ui_show("SIGN IN TO STEAM\nASKING STEAM FOR A CODE..." PAGE_FOOTER "O: CANCEL", nullptr);
+    steam_ui_show("SIGN IN TO STEAM\nASKING STEAM FOR A CODE..." PAGE_FOOTER "O: CANCEL     SQUARE: ACCOUNT NAME AND PASSWORD",
+                  nullptr);
     int codes = 0;
     const auto started = NowMs();
     auto result = context.auth->AuthenticateQr(cancel, [&codes](const std::string& challenge) {
@@ -408,9 +585,16 @@ std::optional<playden::StoredSession> SignIn(Context& context) {
     });
     done.store(true);
     watcher.join();
-    note("PWSTEAM qr result=%s codes=%d ms=%llu", AuthErrorName(result.error), codes,
-         static_cast<unsigned long long>(NowMs() - started));
+    note("PWSTEAM qr result=%s codes=%d ms=%llu password=%d", AuthErrorName(result.error), codes,
+         static_cast<unsigned long long>(NowMs() - started), password.load() ? 1 : 0);
     if (result.error == steam::AuthError::kNone && result.session) return std::move(result.session);
+    if (password.load()) {
+      bool retry = true;
+      while (retry) {
+        if (auto session = PasswordSignIn(context, &account, &retry)) return session;
+      }
+      continue;  // back to the QR code
+    }
     if (result.error == steam::AuthError::kCanceled) return std::nullopt;
     const std::string why = result.error == steam::AuthError::kExpired
                                 ? "THE CODE EXPIRED BEFORE THE SIGN-IN WAS CONFIRMED."
@@ -427,6 +611,15 @@ struct Game {
   bool family_shared = false;
   bool non_steam = false;            // added from the console (steam_nonsteam.h): `ns` holds it
   orbisdesk::NonSteamGame ns;
+  // An Epic Games Store game (native/epic, epic_ui.inc.cpp): listed under Epic Games, not installable yet. `app` is
+  // EpicAppId(epic_id), outside Steam's IDs and the non-Steam ones.
+  bool epic = false;
+  std::string epic_id;     // the catalog item ID
+  std::string epic_cover;  // its portrait art on an Epic image host, or empty
+  // A GOG game (native/gog, gog_ui.inc.cpp): listed under GOG. `app` is GogAppId(gog_id), beside Epic's range.
+  bool gog = false;
+  std::uint64_t gog_id = 0;  // the product ID
+  std::string gog_cover;     // its portrait art on GOG's image host, or empty
 };
 
 struct Library {
@@ -700,6 +893,22 @@ std::string SteamLanguage() {
   return std::find(kSteamLanguages.begin(), kSteamLanguages.end(), text) != kSteamLanguages.end() ? text : "english";
 }
 
+// Settings > Download connections: chunks a Steam or Epic download fetches at once. The console's TCP connections
+// each carry little from a far CDN, so more of them make a download faster, up to what the line and the drive take.
+// Epic's installer reads the same file (native/epic/epic_ui.inc.cpp).
+const std::vector<int> kDownloadWorkerChoices = {2, 4, 6, 8, 12, 16};
+constexpr char kDownloadWorkersFile[] = DATA_DIR "/download-workers.txt";
+
+int DownloadWorkers() {
+  std::string text;
+  int error = 0;
+  if (!ReadAll(kDownloadWorkersFile, &text, &error)) return orbisdesk::kDefaultDownloadWorkers;
+  const int value = std::atoi(text.c_str());
+  return std::find(kDownloadWorkerChoices.begin(), kDownloadWorkerChoices.end(), value) != kDownloadWorkerChoices.end()
+             ? value
+             : orbisdesk::kDefaultDownloadWorkers;
+}
+
 std::string Size(std::uint64_t bytes) {
   char text[32];
   if (bytes >= (1ull << 30)) snprintf(text, sizeof(text), "%.1f GB", static_cast<double>(bytes) / (1ull << 30));
@@ -808,11 +1017,20 @@ std::string FinishInstall(const Game& game, const orbisdesk::InstallPlan& plan, 
   std::string page;
   if (result.ok) {
     if(!orbisdesk::RememberGameStorage(game.app,storage,true))note("PWSTEAM storage installed location_save=0");
+    // Valve's library list only when its client is downloaded (Online mode); Play in Online registers again
+    std::string registration_error;
+    const bool valve_client=orbisdesk::PathExists(std::string(kValveClientFolder)+"/steamapps");
+    const bool valve_registered=!valve_client||orbisdesk::RegisterValveSteamGame(
+        root,kValveClientFolder,orbisdesk::StorageWindowsPath(kValveClientFolder,""),&registration_error,note);
+    note("PWSTEAM install valve_registration app=%u client=%d ok=%d reason=%s",game.app,valve_client,valve_registered,
+         valve_registered?"none":registration_error.c_str());
     // SteamStub, found in the installed executables (the check before the download is gone, PR 295): its own page,
     // and Valve Steam (Online) as the game's mode when nobody chose one, before the shortcuts below follow the mode
     page = std::string(result.steamstub ? "INSTALLED - STEAMSTUB DRM\n" : "INSTALLED\n") + game.name + "\n";
     if (result.steamstub) page += SteamStubInstallLines(game, root);
     page += "FILES: " + std::to_string(result.verified) + " VERIFIED - " + Size(result.bytes) + "\n";
+    if(!valve_registered)
+      page += WARN_LINE "VALVE STEAM COULD NOT REGISTER THIS INSTALL YET: " + Upper(registration_error) + ".\n";
     if (orbisdesk::RegistrySeedState(root) == "pending")
       page += "TITLE REGISTRY SEED: IT WILL BE APPLIED ON THIS GAME'S FIRST START.\n";
     // the program Play starts: the chosen one when there is one (EXECUTABLE, or a known game's, written by this install:
@@ -1165,7 +1383,7 @@ void InstallGame(Context& context, const playden::StoredSession& session, const 
   orbisdesk::InstallResult result;
   std::thread runner([&] {
     result = orbisdesk::RunInstall(context.ca, *context.cm, session, plan, root, cancel, unmeasured_ok, &progress, note,
-                                   [storage]{return orbisdesk::GameStorageAvailable(storage);});
+                                   [storage]{return orbisdesk::GameStorageAvailable(storage);}, DownloadWorkers());
     done = true;
   });
   steam_ui_take();
@@ -1261,14 +1479,22 @@ bool UninstallGame(const Game& game, const orbisdesk::InstalledRecord& record) {
   // the shortcuts only once the game is gone: a removal that stopped leaves the game installed and its
   // shortcuts in place, and OPTIONS can try again
   orbisdesk::ShortcutRemoval links;
-  if (removed.ok) {links = orbisdesk::RemoveGameShortcuts(game.app, game.name);orbisdesk::ForgetGameStorage(game.app);}
+  bool valve_library_removed=true;
+  if (removed.ok) {
+    if(orbisdesk::PathExists(std::string(kValveClientFolder)+"/steamapps"))
+      valve_library_removed=orbisdesk::UnregisterValveSteamGame(record,root,kValveClientFolder);
+    links = orbisdesk::RemoveGameShortcuts(game.app, game.name);
+    orbisdesk::ForgetGameStorage(game.app);
+  }
   note("PWSTEAM uninstall done ok=%d ms=%lld shortcuts_prefix=%d desktop=%s start=%s shortcut_errno=%d", removed.ok,
        static_cast<long long>(ms), links.prefix, removed.ok ? links.desktop.c_str() : "kept",
        removed.ok ? links.start.c_str() : "kept", links.error);
+  if(removed.ok)note("PWSTEAM uninstall valve_library_removed=%d",valve_library_removed);
   std::string page;
   if (removed.ok) {
     page = "UNINSTALLED\n" + game.name + "\nDELETED: " + std::to_string(removed.files) + " FILES IN " +
            std::to_string(removed.folders + 1) + " FOLDERS.\n";
+    if(!valve_library_removed)page+="\n" WARN_LINE "THE STEAM CLIENT'S INSTALLED-GAME ENTRY COULD NOT BE REMOVED.\n";
     const auto said = [](const std::string& where, const std::string& state) {
       if (state == "removed") return where + ": SHORTCUT DELETED.\n";
       if (state == "absent") return where + ": NO SHORTCUT.\n";
@@ -1388,7 +1614,7 @@ bool GuardedNetworkStart(int* signal_caught) {
 int Run() {
   // the screen first, so every later step can say what it is doing
   if (steam_ui_open(note)) return kFail;
-  steam_ui_show("STEAM\nSTARTING...", nullptr);
+  steam_ui_show("ORBISDESK\nSTARTING...", nullptr);  // it also opens for Epic and GOG games and shortcuts
   if (!ClockCheck()) return StartFailed("THE CONSOLE CLOCK DOES NOT RUN AS EXPECTED.");
   Context context;
   context.data = DATA_DIR;
@@ -1451,6 +1677,8 @@ int Run() {
     note("PWSTEAM cm %s", line.c_str());
   });
   context.http = std::make_unique<steam::HttpClient>(context.ca);
+  if (InOrbisDesk() && ReleaseUpdateStatus().phase == ReleaseUpdatePhase::kIdle)
+    StartReleaseUpdateJob(context.ca, false);  // begin during startup; Settings/top bar display the result later
   steam::CmClientHooks hooks;
   steam::HttpClient* http = context.http.get();
   hooks.app_info = [http](const steam::HttpRequest& request, const std::atomic<bool>& c) { return http->Perform(request, c); };
@@ -1492,6 +1720,12 @@ int Run() {
   if (!session) {
     // no saved session (never signed in, signed out, or Steam revoked it): no library of a past one
     DeleteLibraryCache(LIBRARY_CACHE);
+    if (BigPictureStartup()) {
+      // OrbisDesk opened into Big Picture with nobody signed in: the desktop instead of a sign-in nobody asked
+      // for (ClientRun restarts into it); Start's "Steam Big Picture" opens the sign-in from there
+      note("PWSTEAM signin skipped reason=bigpicture_startup");
+      return kDeclined;
+    }
     session = SignIn(context);
     if (!session) {
       note("PWSTEAM signin none");
@@ -1567,6 +1801,22 @@ int ClientRun() {
 #endif
   const int rc = Run();
   note("PWSTEAM client " CLIENT_VERSION " result=%s", rc == kPass ? "pass" : rc == kDeclined ? "declined" : "fail");
+#ifdef STEAM_UI_HOSTED
+  // A Big Picture start's Explorer has no taskbar, Start or icons: a client that ends there (signed out, the
+  // sign-in cancelled, the library not loaded) would leave an empty screen. The title restarts into the
+  // desktop once instead; startup.ini keeps Big Picture for the next start.
+  if (BigPictureBoot() && pw_hw_restart_mode) {
+    if (DownloadRunning()) {
+      Installs paused;
+      PauseDownload(&paused);
+    }
+    JoinLibraryRefresh(true);
+    Splash("OPENING THE DESKTOP");
+    note("PWSTEAM bigpicture restart to=desktop after=client_end");
+    const char* reply = pw_hw_restart_mode("desktop");
+    note("PWSTEAM bigpicture restart failed reply=%s", reply ? reply : "(none)");
+  }
+#endif
   note("PWSTEAM client " CLIENT_VERSION " end");
   ForgetSecrets();
   steam_ui_close();
@@ -1633,6 +1883,15 @@ extern "C" const char* pw_hw_steam_open(void) {
   return StartClientThread() ? "opened" : "error thread";
 }
 
+// Issue 278: KEY MAPPING's R1 and STEAM APP (native/hw_overlay.c, weak there), steam_layouts.inc.cpp
+extern "C" int pw_steam_layout_fetch(const char* exe_windows, char* message, size_t size) {
+  if (!exe_windows || !message || !size) return -1;
+  return OverlayLayoutFetch(exe_windows, message, size);
+}
+extern "C" unsigned pw_steam_layout_app(const char* exe_windows, unsigned set) {
+  return exe_windows ? OverlayLayoutApp(exe_windows, set & 0x7fffffffu) : 0;
+}
+
 // 05.84: a launch mode the overlay's STEAM tab kept for a Steam game started from its tile or shortcut
 // (native/hw_overlay.c when the game closes, native/wine_hardware.c's tile claim before it starts): applied here, as
 // Triangle on its page would, while the client stays closed (claimed meanwhile, its pages only logged). With the client
@@ -1659,7 +1918,7 @@ extern "C" int pw_hw_steam_apply_pending(unsigned long app) {
 // whatever it was behind. "accepted", then the answer in kOnlineReply; "busy" while another request waits.
 extern "C" const char* pw_hw_steam_online(const char* request) {
   unsigned long app = 0, token = 0;
-  if (!request || sscanf(request, "%lu %lu", &app, &token) != 2 || !app || app >= 0x80000000ul || !token ||
+  if (!request || sscanf(request, "%lu %lu", &app, &token) != 2 || !app || app > 0xfffffffful || !token ||
       token > 0xfffffffful)
     return "error request";
   std::lock_guard<std::mutex> hold(online_lock);

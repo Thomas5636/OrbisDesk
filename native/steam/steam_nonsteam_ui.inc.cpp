@@ -177,6 +177,49 @@ std::vector<CoverPick> LocalCovers(const orbisdesk::NonSteamGame& game, int most
   return picks;
 }
 
+// Issue 278: the store's app for a non-Steam game whose cover isn't a store one, for its community controller
+// layout: of the full games StoreCovers' search would offer (same terms and name rule), the one with the longest name.
+std::uint32_t StoreAppByName(const std::string& ca, const std::string& name, const std::string& program, bool named) {
+  steam::HttpClient http(ca);
+  std::vector<std::uint8_t> body;
+  long suggest_status = 0, items_status = 0;
+  int tried = 0;
+  std::uint32_t chosen = 0;
+  for (const auto& term : orbisdesk::StoreSearchTerms(name, program, named)) {
+    ++tried;
+    body.clear();
+    suggest_status = FetchUrl(http, orbisdesk::StoreSuggestUrl(term), &body, 1 << 20);
+    std::vector<std::uint32_t> found;
+    if (suggest_status == 200) found = orbisdesk::ParseStoreSuggest(std::string(body.begin(), body.end()));
+    if (suggest_status != 200) {
+      body.clear();
+      if (FetchUrl(http, orbisdesk::StoreSearchUrl(term), &body, 1 << 20) == 200)
+        for (const auto& match : orbisdesk::ParseStoreSearch(std::string(body.begin(), body.end()))) found.push_back(match.first);
+    }
+    if (found.empty()) continue;
+    body.clear();
+    items_status = FetchUrl(http, orbisdesk::Covers::StoreItemsUrl(found), &body, 1 << 20);
+    if (items_status != 200) continue;
+    const auto items = orbisdesk::Covers::ParseStoreItems(std::string(body.begin(), body.end()));
+    // of the games the name rule takes, the one with the longest name: the rule also takes a title without its
+    // subtitle, and the store's own game of that title is another one (hardware 06.18: "Prince of Persia: The Sands
+    // of Time" took the 2008 "Prince of Persia", listed first, over The Sands of Time)
+    std::size_t chosen_length = 0;
+    for (const auto app : found) {
+      const auto item = items.find(app);
+      if (item == items.end() || item->second.type != orbisdesk::Covers::kStoreGame ||
+          !orbisdesk::CoverNameMatches(name, program, named, item->second.name) ||
+          item->second.name.size() <= chosen_length)
+        continue;
+      chosen = app;
+      chosen_length = item->second.name.size();
+    }
+    if (chosen) break;
+  }
+  note("PWSTEAM layout store_app tried=%d suggest=%ld items=%ld app=%u", tried, suggest_status, items_status, chosen);
+  return chosen;
+}
+
 // The cover a game gets when it is added without one chosen: an image in its folder named "cover", else Steam's
 // store, else Wikipedia; logs which one gave it
 std::vector<CoverPick> FindCovers(Shell& shell, const orbisdesk::NonSteamGame& game, int most) {
@@ -202,8 +245,13 @@ std::string CoverSource(const CoverPick& pick) {
 }
 
 // ---- the on-screen keyboard: the new text, or false when cancelled ----
-bool Keyboard(const std::string& field, const bp::Cover& cover, std::string* text, std::size_t most) {
+// `secret`: a password, drawn as * and wiped from the keyboard's own copies; `label`: the title, else the
+// non-Steam game screen's. The Steam sign-in (steam_client.cpp) declares it before its own definition.
+bool Keyboard(const std::string& field, const bp::Cover& cover, std::string* text, std::size_t most, bool secret,
+              const char* label) {
   bp::KeyboardView view;
+  if (label) view.label = label;
+  view.secret = secret;
   view.field = field;
   view.cover = cover;
   view.text = *text;
@@ -225,7 +273,16 @@ bool Keyboard(const std::string& field, const bp::Cover& cover, std::string* tex
     std::string clean;
     for (const char c : view.text) clean += (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) ? ' ' : c;
     *text = clean.substr(0, most);
+    if (secret) steam::ZeroizeSecret(clean);
   };
+  // a password's copies on the way out
+  struct Wipe {
+    bool on;
+    std::string& text;
+    ~Wipe() {
+      if (on) steam::ZeroizeSecret(text);
+    }
+  } wipe{secret, view.text};
   for (;;) {
     Present([&](bp::Painter& p) { bp::DrawKeyboard(p, view); });
     const unsigned button = steam_ui_wait(STEAM_UI_UP | STEAM_UI_DOWN | STEAM_UI_LEFT | STEAM_UI_RIGHT | STEAM_UI_CROSS |
@@ -252,11 +309,11 @@ bool Keyboard(const std::string& field, const bp::Cover& cover, std::string* tex
       return true;
     } else if (button == STEAM_UI_CROSS) {
       std::string ch;
-      switch (bp::KeyAt(view.row, view.col, view.shift, &ch)) {
+      switch (bp::KeyAt(view.row, view.col, view.layer, &ch)) {
         case bp::kKeyChar:
           if (view.text.size() < most) view.text += ch;
           break;
-        case bp::kKeyShift: view.shift = !view.shift; break;
+        case bp::kKeyShift: view.layer = (view.layer + 1) % bp::kKeyLayers; break;
         case bp::kKeySpace:
           if (view.text.size() < most) view.text += ' ';
           break;

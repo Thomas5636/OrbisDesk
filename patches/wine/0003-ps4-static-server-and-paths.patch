@@ -441,7 +441,7 @@
      }
  
      return fd;
-@@ -1191,19 +1248,45 @@
+@@ -1247,13 +1304,27 @@
                  if ((fd = wine_server_receive_fd( &fd_handle )) != -1)
                  {
                      assert( wine_server_ptr_handle(fd_handle) == handle );
@@ -470,8 +470,9 @@
              {
                  add_fd_to_cache( handle, ret, FD_TYPE_INVALID, 0, 0 );
              }
-         }
-         SERVER_END_REQ;
+@@ -1265,6 +1336,18 @@
+         else if (loan) ps5_give_back( loan );
+ #endif
      }
 +#ifdef __ORBIS__
 +    if (ret == STATUS_TOO_MANY_OPENED_FILES || ret == STATUS_NO_MEMORY || ret == STATUS_INSUFFICIENT_RESOURCES)
@@ -488,7 +489,7 @@
      server_leave_uninterrupted_section( &fd_cache_mutex, &sigset );
  
  done:
-@@ -1416,6 +1499,16 @@
+@@ -1480,6 +1563,16 @@
   */
  static int connect_inprocess_server(void)
  {
@@ -505,7 +506,7 @@
      Dl_info info;
      char *dir = NULL, *module_path, *nls_dir, *p;
      void *module;
-@@ -1455,6 +1548,7 @@
+@@ -1519,6 +1612,7 @@
      free( module_path );
      free( nls_dir );
      return fd;
@@ -513,7 +514,7 @@
  }
  
  
-@@ -1651,6 +1745,21 @@
+@@ -1715,6 +1809,21 @@
      ss.ss_flags = 0;
      sigaltstack( &ss, NULL );
  
@@ -535,7 +536,7 @@
      if (server_pipe( reply_pipe ) == -1) server_protocol_perror( "pipe" );
      if (server_pipe( data->wait_fd ) == -1) server_protocol_perror( "pipe" );
      wine_server_send_fd( reply_pipe[1] );
-@@ -1786,7 +1895,13 @@
+@@ -1850,7 +1959,13 @@
              supported_machines_count = wine_server_reply_size( reply ) / sizeof(*supported_machines);
              if (reply->inproc_device)
              {
@@ -984,7 +985,7 @@
  /***********************************************************************
 --- a/dlls/ntdll/unix/process.c
 +++ b/dlls/ntdll/unix/process.c
-@@ -711,6 +711,57 @@
+@@ -711,6 +711,147 @@
      data_size_t handles_size, jobs_size;
      obj_handle_t *handles, *jobs;
  
@@ -1035,6 +1036,96 @@
 +        }
 +        fprintf( stderr, "PWBOOT create_process image=%s helper=%d\n", image, helper );
 +        /* returns only when the switch did not happen; creation then fails as before */
++        /* 06.35: a program set to run in a separate process (AppDefaults OrbisExecutionMode "separate", as GTA IV's
++         * gta4Browser.exe) started by a title that runs alone (a 32-bit one has the stock kernelbase, which has no
++         * separate route) goes to the title's spawn watcher (native/wine_hardware.c pw_hw_separate_child) instead
++         * of replacing the title. Explorer's guests never get here with that mode: their kernelbase takes it first. */
++        if (!helper)
++        {
++            extern int pw_hw_separate_child( const char *image, const char *command, const char *dir,
++                                             unsigned int *pid, unsigned int *tid );
++            static const char key_prefix[] = "\\Registry\\User\\S-1-5-21-0-0-0-1000\\Software\\Wine\\AppDefaults\\";
++            static const char mode_word[] = "separate";
++            WCHAR key_name[MAX_PATH + 96];
++            WCHAR value_name[] = {'O','r','b','i','s','E','x','e','c','u','t','i','o','n','M','o','d','e',0};
++            char dir[MAX_PATH];
++            UNICODE_STRING key_us, value_us;
++            OBJECT_ATTRIBUTES key_attr;
++            HANDLE key;
++            ULONG value_buffer[64], got = 0;
++            KEY_VALUE_PARTIAL_INFORMATION *value = (KEY_VALUE_PARTIAL_INFORMATION *)value_buffer;
++            BOOL separate = FALSE;
++            unsigned int child_pid = 0, child_tid = 0;
++
++            for (n = 0; key_prefix[n]; n++) key_name[n] = key_prefix[n];
++            for (k = 0; base[k] && n < ARRAY_SIZE(key_name) - 1; k++) key_name[n++] = (unsigned char)base[k];
++            key_name[n] = 0;
++            init_unicode_string( &key_us, key_name );
++            InitializeObjectAttributes( &key_attr, &key_us, OBJ_CASE_INSENSITIVE, 0, NULL );
++            if (!NtOpenKey( &key, KEY_READ, &key_attr ))
++            {
++                init_unicode_string( &value_us, value_name );
++                if (!NtQueryValueKey( key, &value_us, KeyValuePartialInformation, value, sizeof(value_buffer), &got ) &&
++                    value->Type == REG_SZ)
++                {
++                    const WCHAR *data = (const WCHAR *)value->Data;
++                    size_t chars = value->DataLength / sizeof(WCHAR);
++                    for (k = 0; mode_word[k] && k < chars && (data[k] | 0x20) == mode_word[k]; k++);
++                    separate = !mode_word[k] && (k == chars || !data[k]);
++                }
++                NtClose( key );
++            }
++            if (separate)
++            {
++                length = params->CurrentDirectory.DosPath.Buffer ? params->CurrentDirectory.DosPath.Length / sizeof(WCHAR) : 0;
++                for (n = 0; n < length && n < sizeof(dir) - 1; n++)
++                    dir[n] = params->CurrentDirectory.DosPath.Buffer[n] < 128 ? params->CurrentDirectory.DosPath.Buffer[n] : '?';
++                dir[n] = 0;
++                if (n > 3 && dir[n - 1] == '\\') dir[n - 1] = 0;
++                fprintf( stderr, "PWSEP alone_separate image=%s dir=%s\n", image, dir );
++                if (!pw_hw_separate_child( image, command, dir, &child_pid, &child_tid ))
++                {
++                    CLIENT_ID id;
++                    OBJECT_ATTRIBUTES open_attr;
++                    NTSTATUS opened;
++
++                    InitializeObjectAttributes( &open_attr, NULL, 0, 0, NULL );
++                    id.UniqueProcess = ULongToHandle( child_pid );
++                    id.UniqueThread = 0;
++                    opened = NtOpenProcess( process_handle_ptr, process_access, &open_attr, &id );
++                    *thread_handle_ptr = 0;
++                    if (!opened && child_tid)
++                    {
++                        id.UniqueThread = ULongToHandle( child_tid );
++                        if (NtOpenThread( thread_handle_ptr, thread_access, &open_attr, &id )) *thread_handle_ptr = 0;
++                    }
++                    fprintf( stderr, "PWSEP alone_separate_started pid=%04x tid=%04x open=%x\n", child_pid, child_tid, opened );
++                    if (!opened)
++                    {
++                        for (i = 0; i < attr_count; i++)
++                        {
++                            if (ps_attr->Attributes[i].Attribute == PS_ATTRIBUTE_CLIENT_ID)
++                            {
++                                CLIENT_ID client;
++                                SIZE_T size = min( ps_attr->Attributes[i].Size, sizeof(client) );
++                                client.UniqueProcess = ULongToHandle( child_pid );
++                                client.UniqueThread = ULongToHandle( child_tid );
++                                memcpy( ps_attr->Attributes[i].ValuePtr, &client, size );
++                                if (ps_attr->Attributes[i].ReturnLength) *ps_attr->Attributes[i].ReturnLength = size;
++                            }
++                            else if (ps_attr->Attributes[i].Attribute == PS_ATTRIBUTE_IMAGE_INFO)
++                            {
++                                memset( ps_attr->Attributes[i].ValuePtr, 0, ps_attr->Attributes[i].Size );
++                                if (ps_attr->Attributes[i].ReturnLength)
++                                    *ps_attr->Attributes[i].ReturnLength = ps_attr->Attributes[i].Size;
++                            }
++                        }
++                        return STATUS_SUCCESS;
++                    }
++                }
++                fprintf( stderr, "PWSEP alone_separate_failed image=%s: the title is replaced, as before\n", image );
++            }
++        }
 +        if (!helper) pw_hw_switch_program( image, command );
 +    }
 +#endif
@@ -1164,7 +1255,59 @@
          return STATUS_TOO_MANY_OPENED_FILES;
 --- a/server/fd.c
 +++ b/server/fd.c
-@@ -1793,6 +1793,78 @@
+@@ -1928,7 +1928,7 @@
+  * with STATUS_FILE_DELETED, as a parked directory does.
+  * WINE_PS5_PARK_FILES=0 parks nothing; =N keeps N files live; and
+  * WINE_PS5_CACHED_FILES=N lets the client cache N files. */
+-#define PS5_CACHED_FILES 48
++#define PS5_CACHED_FILES 64  /* OrbisDesk 06.92: the client's budget, tools/wine_fd_pressure.py */
+ #define PS5_LIVE_FILES   48
+ 
+ static int ps5_env_count( const char *name, int fallback )
+@@ -2052,6 +2052,12 @@
+     fd->ps5_offset = offset;
+     fd->ps5_parked = 1;
+     ps5_remove_live_file( fd );
++    {
++        static unsigned int parked;  /* OrbisDesk 06.92 */
++        if (!parked++ || !(parked % 500))
++            fprintf( stderr, "PWPARK parked=%u live=%u limit=%u writable=%d name=%s\n", parked, ps5_live_count,
++                     ps5_live_files_limit(), ps5_file_writable( fd ), fd->unix_name ? fd->unix_name : "?" );
++    }
+     return 1;
+ }
+ 
+@@ -2132,7 +2138,7 @@
+ 
+ static int ps5_reopen_file( struct fd *fd )
+ {
+-    struct stat st;
++    struct stat st = {0};  /* OrbisDesk 06.92: read by PWPARK reopen_changed */
+     int unix_fd;
+ 
+     ps5_trim_live_files( ps5_live_files_limit() ? ps5_live_files_limit() - 1 : 0, fd, 0 );
+@@ -2140,6 +2146,8 @@
+         unix_fd = open( fd->unix_name, fd->ps5_park_flags );
+     if (unix_fd == -1)
+     {
++        static unsigned int failures;  /* OrbisDesk 06.92 */
++        if (failures++ < 32) fprintf( stderr, "PWPARK reopen_failed errno=%d name=%s\n", errno, fd->unix_name );
+         file_set_error();
+         return -1;
+     }
+@@ -2147,6 +2155,11 @@
+         st.st_dev != fd->inode->device->dev || st.st_ino != fd->inode->ino ||
+         lseek( unix_fd, fd->ps5_offset, SEEK_SET ) == -1)
+     {
++        static unsigned int changed;  /* OrbisDesk 06.92 */
++        if (changed++ < 32)
++            fprintf( stderr, "PWPARK reopen_changed dev=%llx/%llx ino=%llx/%llx name=%s\n",
++                     (unsigned long long)st.st_dev, (unsigned long long)fd->inode->device->dev,
++                     (unsigned long long)st.st_ino, (unsigned long long)fd->inode->ino, fd->unix_name );
+         close( unix_fd );
+         set_error( STATUS_FILE_DELETED );
+         return -1;
+@@ -2247,6 +2260,78 @@
      return NULL;
  }
  
@@ -1243,7 +1386,7 @@
  /* find an existing fd object that can be reused for a mapping */
  struct fd *get_fd_object_for_mapping( struct fd *fd, unsigned int access, unsigned int sharing )
  {
-@@ -1801,7 +1873,7 @@
+@@ -2255,7 +2340,7 @@
      if (!fd->inode) return NULL;
  
      LIST_FOR_EACH_ENTRY( fd_ptr, &fd->inode->open, struct fd, inode_entry )
