@@ -12,12 +12,30 @@ and Unity crashed on the null result. PeakMemDiet 1.9.x showed from inside the g
 up to 256 MB at once, mapped CPU+GPU read-write (mmap with the PS4 protection bits on the dmem0 descriptor); the
 kernel charges it to the game's own budget (5248 MB, of which PEAK uses at most about 4.5 GB).
 
-With /data/orbisdesk/minipool.on present (Steam Big Picture: Settings, "Extra 700 MB of RAM patch"), a buffer that does not
-fit in the game pool (after the quarantine release and the pieces, as before) is taken from dmem0: each piece tries
-the game pool first, then dmem0 at the same size, before halving; a buffer under 2 MB, or one the pieces could not
-place, tries one dmem0 range. A dmem0 buffer is always a pieced buffer (one piece or more), so every mapping goes
-through ps4_pw_map, and each piece remembers its pool. Nothing changes while the file is absent, or while the game
-pool has room.
+With /data/orbisdesk/minipool.on present (Steam Big Picture: Settings, "Extra 700 MB of RAM patch"):
+
+  - The reserve (since the second version): while the game pool has less than 512 MB free, every new GPU buffer of
+    1 MB or more is taken from dmem0 first, so the last 512 MB of the game pool stays for Wine (its commits of 1 MiB or
+    more are game-pool direct memory too, W175) and the game's other memory. The first version borrowed only once the
+    game pool had no room left at all: by then Wine had nothing left either, and its next commit failed ("WINE VM
+    commit_backing ... no memory", PEAK run-0038), so the borrowed memory helped the graphics only. With the reserve
+    the borrowed 768 MB still holds graphics, and the game-pool memory it spares is what Wine gets. "reserve_mb=N" in
+    the switch file sets the reserve (0 turns it off: borrow only when nothing else fits).
+    The game pool's free bytes come from a walk of its allocated ranges (sceKernelDirectMemoryQuery, as
+    platform/ps4/pw_wine_memory.c), at most every 250 ms; what Crema takes from the game pool in between is subtracted.
+    A buffer taken for the reserve must get the memory type it asked for: garlic (write-combined, the GPU's fast
+    path) was never tried on dmem0, and a texture silently put in onion memory could make the GPU slower; if dmem0
+    refuses garlic, buffers stay in the game pool as before and it is logged once.
+  - The last resort (the first version): a buffer that does not fit in the game pool (after the quarantine release
+    and the pieces, as before) is taken from dmem0: each piece tries the game pool first, then dmem0 at the same size,
+    before halving; a buffer under 2 MB, or one the pieces could not place, tries one dmem0 range. Here onion memory is
+    accepted when garlic is refused: slower beats crashing.
+
+A dmem0 buffer is always a pieced buffer (one piece or more), so every mapping goes through ps4_pw_map, and each
+piece remembers its pool. Nothing changes while the file is absent, or while the game pool has room.
+
+What the borrowed memory shows as: Windows' memory status (GlobalMemoryStatusEx, MangoHud's RAM) counts dmem0 too
+while the switch is on (platform/ps4/pw_wine_memory.c): 768 MB more in total, and what is borrowed as used.
 
 Giving it back:
   - freeing a buffer releases its dmem0 pieces, as the game pool's (and a winsys that ends frees what it can,
@@ -27,7 +45,8 @@ Giving it back:
     leaves its ledger behind; the next process to allocate a GPU buffer looks at ledgers of processes that are gone,
     and releases a range only if dmem0 still has it allocated (one the kernel already took back is left alone), then
     deletes the ledger. This runs whether or not the setting is on.
-"radv/ps4: minipool: ..." log lines give the setting, each borrow (the first 64), and what was given back.
+"radv/ps4: minipool: ..." log lines give the setting and reserve, each borrow (the first 64), when the game pool goes
+below or back above the reserve, and what was given back.
 
 Run by tools/vk-h0/build-mesa.sh (VARIANT=wine) after patch-crema-pieces.py, on the Mesa tree's ac_ps4_drm.c.
 """
@@ -49,6 +68,9 @@ HELPERS = r'''
 #define PS4_MP_LEDGER_DIR "/data/orbisdesk/minipool"
 #define PS4_MP_POOL_BYTES (768ull << 20)
 #define PS4_MP_MAX 4096u
+#define PS4_MP_RESERVE_DEFAULT_MB 512ull
+
+int sceKernelDirectMemoryQuery(off_t offset, int flags, void *info, size_t info_size);
 
 /* a raw FreeBSD system call: the result, or -errno (carry set) */
 static long
@@ -75,6 +97,8 @@ static struct {
 } ps4_mp_held[PS4_MP_MAX];
 static unsigned ps4_mp_nheld;
 static uint64_t ps4_mp_bytes, ps4_mp_peak;
+static uint64_t ps4_mp_reserve = PS4_MP_RESERVE_DEFAULT_MB << 20; /* game-pool bytes kept for everything else */
+static bool ps4_mp_garlic_refused;
 
 static long
 ps4_mp_open(void)
@@ -147,9 +171,9 @@ ps4_mp_note(off_t phys, uint64_t len, bool held)
    pthread_mutex_unlock(&ps4_mp_lock);
 }
 
-/* one range of dmem0; 0 or -errno */
+/* one range of dmem0; 0 or -errno. exact: only the type asked for (else onion when that is refused) */
 static int
-ps4_mp_alloc(uint64_t len, uint64_t align, int type, off_t *phys)
+ps4_mp_alloc(uint64_t len, uint64_t align, int type, bool exact, off_t *phys)
 {
    const long fd = ps4_mp_open();
    if (fd < 0)
@@ -164,7 +188,7 @@ ps4_mp_alloc(uint64_t len, uint64_t align, int type, off_t *phys)
          ps4_mp_note(*phys, len, true);
          return 0;
       }
-      if (t == 0)
+      if (t == 0 || exact)
          break;
    }
    return (int)r;
@@ -285,12 +309,22 @@ ps4_mp_once(void)
    ps4_mp_state = stat(PS4_MP_SWITCH, &st) == 0;
    if (!ps4_mp_state)
       return;
+   FILE *sw = fopen(PS4_MP_SWITCH, "r");
+   if (sw) {
+      char line[64];
+      unsigned long long mb;
+      while (fgets(line, sizeof(line), sw))
+         if (sscanf(line, "reserve_mb=%llu", &mb) == 1)
+            ps4_mp_reserve = MIN2(mb, 4096ull) << 20;
+      fclose(sw);
+   }
    const long fd = ps4_mp_open();
    off_t at = 0;
    const int64_t run = fd >= 0 ? ps4_mp_free_run(fd, 0, PS4_MP_POOL_BYTES, &at) : fd;
-   ps4_log("radv/ps4: minipool: on (" PS4_MP_SWITCH "): buffers the game pool can't fit borrow /dev/dmem0 "
-           "(%s, largest free run %lld MB)\n",
-           fd >= 0 ? "opened" : "can't open", (long long)(run > 0 ? run >> 20 : run));
+   ps4_log("radv/ps4: minipool: on (" PS4_MP_SWITCH "): GPU buffers of 1 MB or more go to /dev/dmem0 while the "
+           "game pool has under %llu MB free, and any buffer the game pool can't fit (%s, largest free run %lld MB)\n",
+           (unsigned long long)(ps4_mp_reserve >> 20), fd >= 0 ? "opened" : "can't open",
+           (long long)(run > 0 ? run >> 20 : run));
    if (fd < 0)
       ps4_mp_state = 0;
    else
@@ -313,6 +347,130 @@ ps4_mp_logged(const char *what, uint64_t len, int r)
       ps4_log("radv/ps4: minipool: %s %llu bytes from dmem0: %s (%llu MB borrowed now)\n", what,
               (unsigned long long)len, r ? "no room there either" : "borrowed",
               (unsigned long long)(__atomic_load_n(&ps4_mp_bytes, __ATOMIC_RELAXED) >> 20));
+}
+
+/* the game pool's free bytes: its size minus what its allocated ranges cover, or -1 when the walk did not finish.
+ * The same walk as platform/ps4/pw_wine_memory.c (pw_direct_allocated), with its two readings of a record's end. */
+static int64_t
+ps4_mp_game_free(void)
+{
+   const uint64_t size = (uint64_t)sceKernelGetDirectMemorySize();
+   struct {
+      off_t start, end;
+      int32_t type;
+   } q;
+   off_t offset = 0, last_start = -1, last_end = -1;
+   int inclusive = 0;
+   unsigned ranges = 0, n;
+   uint64_t allocated = 0;
+   for (n = 0; n < 65536 && (uint64_t)offset < size; n++) {
+      const int rc = sceKernelDirectMemoryQuery(offset, 1 /* find next */, &q, sizeof(q));
+      if (rc == (int)0x8002000d)
+         return allocated <= size ? (int64_t)(size - allocated) : -1; /* no allocated range after offset */
+      if (rc)
+         return -1;
+      if (q.start == last_start && q.end == last_end && !inclusive && q.end == offset) {
+         inclusive = 1; /* the query at a record's end returned that record: ends are its last byte */
+         allocated += ranges;
+         offset = q.end + 1;
+         continue;
+      }
+      off_t to = inclusive ? q.end + 1 : q.end;
+      if (to <= q.start || to <= offset)
+         return -1;
+      const off_t from = q.start > offset ? q.start : offset;
+      if ((uint64_t)from >= size)
+         break;
+      if ((uint64_t)to > size)
+         to = (off_t)size;
+      allocated += (uint64_t)(to - from);
+      last_start = q.start;
+      last_end = q.end;
+      offset = to;
+      ranges++;
+   }
+   if (n == 65536 && (uint64_t)offset < size)
+      return -1;
+   return allocated <= size ? (int64_t)(size - allocated) : -1;
+}
+
+static int64_t ps4_mp_walk_ns, ps4_mp_walk_free = -1;
+static uint64_t ps4_mp_game_since; /* game-pool bytes Crema took since the last walk */
+static int ps4_mp_low_state = -1;
+
+static void
+ps4_mp_game_took(uint64_t len)
+{
+   __atomic_add_fetch(&ps4_mp_game_since, len, __ATOMIC_RELAXED);
+}
+
+/* whether the game pool is below the reserve (walked at most every 250 ms) */
+static bool
+ps4_mp_game_low(void)
+{
+   if (!ps4_mp_reserve)
+      return false;
+   const int64_t now = os_time_get_nano();
+   pthread_mutex_lock(&ps4_mp_lock);
+   const bool stale = !ps4_mp_walk_ns || now - ps4_mp_walk_ns > 250000000ll;
+   if (stale)
+      ps4_mp_walk_ns = now; /* one thread walks; the others use the last figure meanwhile */
+   pthread_mutex_unlock(&ps4_mp_lock);
+   if (stale) {
+      const int64_t f = ps4_mp_game_free();
+      pthread_mutex_lock(&ps4_mp_lock);
+      ps4_mp_walk_free = f;
+      __atomic_store_n(&ps4_mp_game_since, 0, __ATOMIC_RELAXED);
+      pthread_mutex_unlock(&ps4_mp_lock);
+      static unsigned failed;
+      if (f < 0 && failed++ < 4)
+         ps4_log("radv/ps4: minipool: the game pool's free memory could not be read: no reserve now (borrowing "
+                 "only when nothing else fits)\n");
+   }
+   pthread_mutex_lock(&ps4_mp_lock);
+   const int64_t f = ps4_mp_walk_free;
+   const uint64_t since = __atomic_load_n(&ps4_mp_game_since, __ATOMIC_RELAXED);
+   const bool low = f >= 0 && (uint64_t)f < ps4_mp_reserve + since;
+   const int was = ps4_mp_low_state;
+   ps4_mp_low_state = low;
+   pthread_mutex_unlock(&ps4_mp_lock);
+   static unsigned changes;
+   if (was != (int)low && (was >= 0 || low) && changes++ < 64)
+      ps4_log("radv/ps4: minipool: game pool %s the %llu MB reserve (about %lld MB free, %llu MB borrowed now)\n",
+              low ? "below" : "back above", (unsigned long long)(ps4_mp_reserve >> 20),
+              (long long)(f >= 0 && (uint64_t)f > since ? (f - (int64_t)since) >> 20 : 0),
+              (unsigned long long)(__atomic_load_n(&ps4_mp_bytes, __ATOMIC_RELAXED) >> 20));
+   return low;
+}
+
+/* the reserve: below it, a buffer of 1 MB or more is one dmem0 range of exactly its memory type; 0 when taken */
+static int
+ps4_mp_prefer(struct amdgpu_bo *bo, uint64_t align, int type)
+{
+   const uint64_t len = bo->size + PS4_TAIL;
+   if (len < PS4_PW_PIECE_MIN || !ps4_mp_enabled() || ps4_mp_garlic_refused || !ps4_mp_game_low())
+      return -1;
+   off_t phys;
+   const int r = ps4_mp_alloc(len, align, type, true, &phys);
+   if (r) {
+      if (r == -22 /* EINVAL: the type */ && type != 0 && !ps4_mp_garlic_refused) {
+         ps4_mp_garlic_refused = true;
+         ps4_log("radv/ps4: minipool: dmem0 refuses memory type %d (garlic): no reserve, buffers stay in the game "
+                 "pool and borrow (as onion) only when nothing else fits\n", type);
+      }
+      return -1;
+   }
+   struct ps4_pw_piece *p = calloc(1, sizeof(*p));
+   if (!p) {
+      ps4_mp_release(phys, len);
+      return -1;
+   }
+   *p = (struct ps4_pw_piece){.phys = phys, .len = len, .pool = 1};
+   bo->pw_pieces = p;
+   bo->pw_npieces = 1;
+   bo->phys = phys;
+   ps4_mp_logged("reserve: bo of", bo->size, 0);
+   return 0;
 }
 '''
 
@@ -363,7 +521,7 @@ edits = [
 ''', '''      off_t phys;
       int pool = 0;
       r = sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), want, align, type, &phys);
-      if (r && ps4_mp_enabled() && !ps4_mp_alloc(want, align, type, &phys)) {
+      if (r && ps4_mp_enabled() && !ps4_mp_alloc(want, align, type, false, &phys)) {
          r = 0;
          pool = 1;
       }
@@ -392,7 +550,7 @@ edits = [
               (unsigned long long)bo->size, r);
 ''', '''   if (r && ps4_mp_enabled()) {
       off_t phys;
-      const int mr = ps4_mp_alloc(bo->size + PS4_TAIL, align, type, &phys);
+      const int mr = ps4_mp_alloc(bo->size + PS4_TAIL, align, type, false, &phys);
       if (!mr && (bo->pw_pieces = calloc(1, sizeof(*bo->pw_pieces)))) {
          bo->pw_pieces[0] = (struct ps4_pw_piece){.phys = phys, .len = bo->size + PS4_TAIL, .pool = 1};
          bo->pw_npieces = 1;
@@ -427,7 +585,22 @@ edits = [
    simple_mtx_lock(&dev->lock);
    ps4_run_deferred(dev);
    simple_mtx_unlock(&dev->lock);
-   int r = sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), bo->size + PS4_TAIL,
+   /* OrbisDesk: mini-app pool: below the reserve, dmem0 first (else -1 and the game pool as before) */
+   int r = ps4_mp_prefer(bo, align, type);
+   if (r)
+      r = sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), bo->size + PS4_TAIL,
+'''),
+    # what Crema takes from the game pool counts against the last walk's figure
+    ('''   simple_mtx_lock(&dev->lock);
+   if (dev->num_bos + 1 >= dev->bos_cap) {
+''', '''   if (ps4_mp_state == 1) { /* OrbisDesk: mini-app pool: the game-pool part of this buffer */
+      uint64_t game = bo->pw_npieces ? 0 : bo->size + PS4_TAIL;
+      for (unsigned i = 0; i < bo->pw_npieces; i++)
+         game += bo->pw_pieces[i].pool ? 0 : bo->pw_pieces[i].len;
+      ps4_mp_game_took(game);
+   }
+   simple_mtx_lock(&dev->lock);
+   if (dev->num_bos + 1 >= dev->bos_cap) {
 '''),
 ]
 for old, new in edits:

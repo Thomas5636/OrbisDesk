@@ -19,10 +19,20 @@
  * between the two methods.
  *
  * The SDK's orbis/libkernel.h declares the two Available functions with their output
- * pointers as plain values, so they are declared here as the kernel takes them. */
+ * pointers as plain values, so they are declared here as the kernel takes them.
+ *
+ * The mini-app pool (Settings, "Extra 700 MB of RAM patch", /data/orbisdesk/minipool.on): Crema's GPU
+ * buffers may borrow /dev/dmem0 (768 MB, tools/vk-h0/patch-crema-minipool.py), which the kernel keeps
+ * apart from the title's direct memory, so without this the borrowed memory showed nowhere (MangoHud's
+ * RAM figure is this one): the total stayed the same and "used" even went down, because a buffer in
+ * dmem0 leaves game-pool memory free. While the switch file exists the pool's 768 MB are added to the
+ * total and its free bytes to the available figure, so what is borrowed counts as used. The free bytes
+ * are the sum of dmem0's free runs (the kernel's largest-free-run query, asked again on each side of the
+ * run it returns); on a query failure the pool is left out. */
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include "pw_trace.h"  /* alpha 2 */
 
@@ -33,6 +43,55 @@ extern int32_t sceKernelAvailableDirectMemorySize( off_t start, off_t end, size_
 extern int32_t sceKernelDirectMemoryQuery( off_t offset, int32_t flags, void *info, size_t info_size );
 
 int pw_wine_memory_info( unsigned long long *total, unsigned long long *available );
+
+#define PW_MINIPOOL_SWITCH "/data/orbisdesk/minipool.on"
+#define PW_MINIPOOL_BYTES (768ull << 20)
+
+/* a raw FreeBSD system call: the result, or -errno (as Crema's ps4_mp_sys) */
+static long pw_mp_sys( long n, long a1, long a2, long a3 )
+{
+    long ret;
+    unsigned char cf;
+    __asm__ volatile( "syscall\n\tsetc %1"
+                      : "=a"(ret), "=q"(cf)
+                      : "a"(n), "D"(a1), "S"(a2), "d"(a3)
+                      : "rcx", "r11", "r8", "r9", "r10", "memory", "cc" );
+    return cf ? -ret : ret;
+}
+
+/* free bytes of dmem0 in [start, end): the largest free run there plus, recursively, the free runs on
+ * either side of it; -1 on a failed query or too many runs */
+static long long pw_minipool_free_in( long fd, unsigned long long start, unsigned long long end, unsigned *queries )
+{
+    unsigned long long q[4] = { start, end, 0x4000, 0 };
+    long long left, right;
+    if (start >= end) return 0;
+    if (++*queries > 4096) return -1;
+    if (pw_mp_sys( 54, fd, (long)0xc0208016ul, (long)q ) < 0) return -1;  /* ioctl: largest free run */
+    if (!q[3]) return 0;
+    if (q[0] < start || q[0] + q[3] > end) return -1;
+    left = pw_minipool_free_in( fd, start, q[0], queries );
+    right = left < 0 ? -1 : pw_minipool_free_in( fd, q[0] + q[3], end, queries );
+    return right < 0 ? -1 : left + right + (long long)q[3];
+}
+
+/* dmem0's free bytes while the switch is on, else -1 (the pool is then not counted) */
+static long long pw_minipool_free( void )
+{
+    static long fd = -1;
+    static int logged;
+    unsigned queries = 0;
+    long long free_bytes;
+    struct stat st;
+    if (stat( PW_MINIPOOL_SWITCH, &st )) return -1;
+    if (fd < 0) fd = pw_mp_sys( 5, (long)"/dev/dmem0", 2 /* O_RDWR */, 0 );
+    if (fd < 0) return -1;
+    free_bytes = pw_minipool_free_in( fd, 0, PW_MINIPOOL_BYTES, &queries );
+    if (logged++ < 4)
+        fprintf( stderr, "PWMEM minipool counted: pool=%llu free=%lld queries=%u\n", PW_MINIPOOL_BYTES,
+                 free_bytes, queries );
+    return free_bytes >= 0 && (unsigned long long)free_bytes <= PW_MINIPOOL_BYTES ? free_bytes : -1;
+}
 
 /* SceKernelDirectMemoryQueryInfo */
 struct pw_dmem_query { off_t start, end; int32_t type; };
@@ -122,5 +181,13 @@ int pw_wine_memory_info( unsigned long long *total, unsigned long long *availabl
     if (flexible_result || !direct) return -1;
     *total = (unsigned long long)direct + flexible;
     *available = (unsigned long long)direct_free + flexible;
+    {
+        const long long mini_free = pw_minipool_free();
+        if (mini_free >= 0)
+        {
+            *total += PW_MINIPOOL_BYTES;
+            *available += (unsigned long long)mini_free;
+        }
+    }
     return 0;
 }

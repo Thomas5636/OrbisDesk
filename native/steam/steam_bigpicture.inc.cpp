@@ -3784,11 +3784,13 @@ void DrawTab(Shell& shell) {
           view.saved = "Applies from the next download. Saved on the console in /data/orbisdesk/steam/download-workers.txt.";
           break;
         case 16:
-          view.lead = "Hijacks the 768 MB the PS4 keeps for its media apps (Spotify, YouTube, the browser) and lends it "
-                      "to a game's graphics when the game's own memory runs out, instead of the game crashing.";
+          view.lead = "Hijacks the 768 MB the PS4 keeps for its media apps (Spotify, YouTube, the browser): once a game "
+                      "is down to its last 512 MB, new graphics memory comes from there, so that 512 MB stays for the "
+                      "rest of the game.";
           view.detail = "Experimental and barely tested: it can crash or break the PS4 in unexpected ways. Close every "
                         "background app (Spotify, YouTube, the browser) before playing and don't open one during a game. "
-                        "The memory goes back when the game closes. Restart the console if anything acts strange.";
+                        "The memory goes back when the game closes. Restart the console if anything acts strange. "
+                        "Memory readouts (MangoHud) show 768 MB more in total, and the borrowed part as used.";
           view.saved = "Applies from the next game start. Saved on the console as /data/orbisdesk/minipool.on.";
           break;
         case 3:
@@ -4080,9 +4082,9 @@ ShellExit TabButton(Shell& shell, unsigned button) {
         if (MiniPoolOn()) {
           if (!SaveMiniPool(false)) StorageMessage("EXTRA 700 MB OF RAM PATCH\nTHE SETTING COULD NOT BE SAVED.");
         } else if (Confirm("EXPERIMENTAL", "Enable the extra 700 MB of RAM patch?",
-                           "The PS4 keeps 768 MB of memory for its media apps (Spotify, YouTube, the browser). This "
-                           "patch hijacks it: when a game runs out of its own memory, its graphics borrow from there "
-                           "instead of the game crashing. Close every background app first and don't open one during a "
+                           "The PS4 keeps 768 MB for its media apps (Spotify, YouTube, the browser). This patch "
+                           "hijacks it: when a game gets low on memory, its graphics borrow from there, leaving its last "
+                           "512 MB for everything else. Close every background app first and don't open one during a "
                            "game. It has barely been tested and can crash or break the PS4 in unexpected ways; restart "
                            "the console if anything acts strange. The memory goes back when the game closes. (No, it "
                            "doesn't actually download RAM.)",
