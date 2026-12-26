@@ -3716,7 +3716,7 @@ void DrawTab(Shell& shell) {
       kinds.push_back(2);
       view.rows.push_back({"Download connections", std::to_string(DownloadWorkers()), true, false});
       kinds.push_back(11);
-      view.rows.push_back({"Download more RAM (experimental)", MiniPoolOn() ? "ON" : "OFF", false, !MiniPoolOn()});
+      view.rows.push_back({"Extra 700 MB of RAM patch (experimental)", MiniPoolOn() ? "ON" : "OFF", false, !MiniPoolOn()});
       kinds.push_back(16);
       if (InOrbisDesk()) {
         view.rows.push_back({shell.big_picture ? "Exit to desktop" : "Restart in Steam Big Picture", "CROSS", false, true});
@@ -3784,11 +3784,11 @@ void DrawTab(Shell& shell) {
           view.saved = "Applies from the next download. Saved on the console in /data/orbisdesk/steam/download-workers.txt.";
           break;
         case 16:
-          view.lead = MiniPoolOn() ? "Downloaded: games may borrow the PS4's 768 MB mini-app memory."
-                                   : "Yes, you can finally download more RAM. Sort of.";
-          view.detail = "Experimental. When a game's own memory is full, its graphics may borrow the 768 MB the PS4 keeps "
-                        "for mini apps (the browser, the Store, Spotify), instead of crashing. Don't open those while a "
-                        "game runs, and restart the console if it misbehaves. Given back when the game closes.";
+          view.lead = "Hijacks the 768 MB the PS4 keeps for its media apps (Spotify, YouTube, the browser) and lends it "
+                      "to a game's graphics when the game's own memory runs out, instead of the game crashing.";
+          view.detail = "Experimental and barely tested: it can crash or break the PS4 in unexpected ways. Close every "
+                        "background app (Spotify, YouTube, the browser) before playing and don't open one during a game. "
+                        "The memory goes back when the game closes. Restart the console if anything acts strange.";
           view.saved = "Applies from the next game start. Saved on the console as /data/orbisdesk/minipool.on.";
           break;
         case 3:
@@ -4078,14 +4078,16 @@ ShellExit TabButton(Shell& shell, unsigned button) {
         }
       } else if (kind == 16 && button == STEAM_UI_CROSS) {
         if (MiniPoolOn()) {
-          if (!SaveMiniPool(false)) StorageMessage("DOWNLOAD MORE RAM\nTHE SETTING COULD NOT BE SAVED.");
-        } else if (Confirm("EXPERIMENTAL", "Download more RAM?",
-                           "No RAM is actually downloaded. When a game runs out of its own memory, its graphics borrow "
-                           "up to 768 MB that the PS4 keeps for mini apps (the browser, the Store, Spotify) instead of "
-                           "crashing. Don't open those while a game runs: the console may crash or freeze. Everything "
-                           "is given back when the game closes. Applies from the next game start.",
+          if (!SaveMiniPool(false)) StorageMessage("EXTRA 700 MB OF RAM PATCH\nTHE SETTING COULD NOT BE SAVED.");
+        } else if (Confirm("EXPERIMENTAL", "Enable the extra 700 MB of RAM patch?",
+                           "The PS4 keeps 768 MB of memory for its media apps (Spotify, YouTube, the browser). This "
+                           "patch hijacks it: when a game runs out of its own memory, its graphics borrow from there "
+                           "instead of the game crashing. Close every background app first and don't open one during a "
+                           "game. It has barely been tested and can crash or break the PS4 in unexpected ways; restart "
+                           "the console if anything acts strange. The memory goes back when the game closes. (No, it "
+                           "doesn't actually download RAM.)",
                            "TURN ON", "CANCEL", true, 1)) {
-          if (!SaveMiniPool(true)) StorageMessage("DOWNLOAD MORE RAM\nTHE SETTING COULD NOT BE SAVED.");
+          if (!SaveMiniPool(true)) StorageMessage("EXTRA 700 MB OF RAM PATCH\nTHE SETTING COULD NOT BE SAVED.");
         }
       } else if (kind == 3 && button == STEAM_UI_CROSS) {
         if (shell.big_picture) {

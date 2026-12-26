@@ -12,7 +12,7 @@ and Unity crashed on the null result. PeakMemDiet 1.9.x showed from inside the g
 up to 256 MB at once, mapped CPU+GPU read-write (mmap with the PS4 protection bits on the dmem0 descriptor); the
 kernel charges it to the game's own budget (5248 MB, of which PEAK uses at most about 4.5 GB).
 
-With /data/orbisdesk/minipool.on present (Steam Big Picture: Settings, "Download more RAM"), a buffer that does not
+With /data/orbisdesk/minipool.on present (Steam Big Picture: Settings, "Extra 700 MB of RAM patch"), a buffer that does not
 fit in the game pool (after the quarantine release and the pieces, as before) is taken from dmem0: each piece tries
 the game pool first, then dmem0 at the same size, before halving; a buffer under 2 MB, or one the pieces could not
 place, tries one dmem0 range. A dmem0 buffer is always a pieced buffer (one piece or more), so every mapping goes
