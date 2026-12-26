@@ -69,6 +69,8 @@ if [ "${VARIANT:-}" = wine ]; then
   python3 ${ORBISDESK_ROOT}/tools/vk-h0/patch-mesa-placed.py "$MESA"
   # PEAK run-0084: a buffer with no free direct memory range of its size is made of pieces
   python3 ${ORBISDESK_ROOT}/tools/vk-h0/patch-crema-pieces.py "$MESA/src/amd/common/ac_ps4_drm.c"
+  # experimental ("Download more RAM", /data/orbisdesk/minipool.on): a buffer the game pool can't fit borrows dmem0
+  python3 ${ORBISDESK_ROOT}/tools/vk-h0/patch-crema-minipool.py "$MESA/src/amd/common/ac_ps4_drm.c"
   # 07.51: indirect draws without the _INDIRECT_MULTI packets, which the PS4's CP firmware hangs on (ULTRAKILL)
   python3 ${ORBISDESK_ROOT}/tools/vk-h0/patch-mesa-ps4-indirect-single.py "$MESA"
   # 07.54: RADV_PS4_TRACE's flight recorder stops reading a destroyed device's trace id (Queen's Domain)
