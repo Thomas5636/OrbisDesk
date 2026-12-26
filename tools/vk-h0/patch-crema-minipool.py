@@ -31,6 +31,9 @@ With /data/orbisdesk/minipool.on present (Steam Big Picture: Settings, "Extra 70
     before halving; a buffer under 2 MB, or one the pieces could not place, tries one dmem0 range. Here onion memory is
     accepted when garlic is refused: slower beats crashing.
 
+The switch is looked at again at most once a second (third version): games run in OrbisDesk's own process, whose
+first GPU buffer comes at boot, so reading it once meant the setting only applied after restarting OrbisDesk.
+
 A dmem0 buffer is always a pieced buffer (one piece or more), so every mapping goes through ps4_pw_map, and each
 piece remembers its pool. Nothing changes while the file is absent, or while the game pool has room.
 
@@ -301,42 +304,76 @@ ps4_mp_at_exit(void)
            n, (unsigned long long)(bytes >> 20), released, (unsigned long long)(peak >> 20));
 }
 
+/* reads the switch file (and its reserve_mb=); logs when the setting changes. Games run in OrbisDesk's own
+ * process (PWGUEST), whose first GPU buffer comes at boot, long before a game starts, so the switch is read again
+ * (at most once a second) instead of once: the first version read it only at boot, and turning the setting on in
+ * Steam Big Picture did nothing until OrbisDesk restarted (run-0041: "minipool set=1", then PEAK's 178962432-byte
+ * image failed with "0 from dmem0" and Unity crashed on the null result). */
+static void
+ps4_mp_read_switch(void)
+{
+   static bool exit_hooked;
+   struct stat st;
+   int on = stat(PS4_MP_SWITCH, &st) == 0;
+   uint64_t reserve = PS4_MP_RESERVE_DEFAULT_MB << 20;
+   if (on) {
+      FILE *sw = fopen(PS4_MP_SWITCH, "r");
+      if (sw) {
+         char line[64];
+         unsigned long long mb;
+         while (fgets(line, sizeof(line), sw))
+            if (sscanf(line, "reserve_mb=%llu", &mb) == 1)
+               reserve = MIN2(mb, 4096ull) << 20;
+         fclose(sw);
+      }
+   }
+   const long fd = on ? ps4_mp_open() : -1;
+   if (on && fd < 0)
+      on = 0;
+   pthread_mutex_lock(&ps4_mp_lock);
+   const int was = ps4_mp_state;
+   const uint64_t reserve_was = ps4_mp_reserve;
+   ps4_mp_reserve = reserve;
+   __atomic_store_n(&ps4_mp_state, on, __ATOMIC_RELEASE);
+   const bool hook = on && !exit_hooked;
+   if (hook)
+      exit_hooked = true;
+   pthread_mutex_unlock(&ps4_mp_lock);
+   if (hook)
+      atexit(ps4_mp_at_exit);
+   if (on && (was != 1 || reserve != reserve_was)) {
+      off_t at = 0;
+      const int64_t run = ps4_mp_free_run(fd, 0, PS4_MP_POOL_BYTES, &at);
+      ps4_log("radv/ps4: minipool: on (" PS4_MP_SWITCH "): GPU buffers of 1 MB or more go to /dev/dmem0 while the "
+              "game pool has under %llu MB free, and any buffer the game pool can't fit (largest free run %lld MB)\n",
+              (unsigned long long)(reserve >> 20), (long long)(run > 0 ? run >> 20 : run));
+   } else if (!on && was == 1) {
+      ps4_log("radv/ps4: minipool: off: no new borrowing (%llu MB still borrowed goes back as it is freed)\n",
+              (unsigned long long)(__atomic_load_n(&ps4_mp_bytes, __ATOMIC_RELAXED) >> 20));
+   } else if (was < 0 && stat(PS4_MP_SWITCH, &st) && errno == ENOENT) {
+      ps4_log("radv/ps4: minipool: off (" PS4_MP_SWITCH " absent); looked at again each second\n");
+   }
+}
+
 static void
 ps4_mp_once(void)
 {
    ps4_mp_recover();
-   struct stat st;
-   ps4_mp_state = stat(PS4_MP_SWITCH, &st) == 0;
-   if (!ps4_mp_state)
-      return;
-   FILE *sw = fopen(PS4_MP_SWITCH, "r");
-   if (sw) {
-      char line[64];
-      unsigned long long mb;
-      while (fgets(line, sizeof(line), sw))
-         if (sscanf(line, "reserve_mb=%llu", &mb) == 1)
-            ps4_mp_reserve = MIN2(mb, 4096ull) << 20;
-      fclose(sw);
-   }
-   const long fd = ps4_mp_open();
-   off_t at = 0;
-   const int64_t run = fd >= 0 ? ps4_mp_free_run(fd, 0, PS4_MP_POOL_BYTES, &at) : fd;
-   ps4_log("radv/ps4: minipool: on (" PS4_MP_SWITCH "): GPU buffers of 1 MB or more go to /dev/dmem0 while the "
-           "game pool has under %llu MB free, and any buffer the game pool can't fit (%s, largest free run %lld MB)\n",
-           (unsigned long long)(ps4_mp_reserve >> 20), fd >= 0 ? "opened" : "can't open",
-           (long long)(run > 0 ? run >> 20 : run));
-   if (fd < 0)
-      ps4_mp_state = 0;
-   else
-      atexit(ps4_mp_at_exit);
+   ps4_mp_read_switch();
 }
 
 static bool
 ps4_mp_enabled(void)
 {
    static pthread_once_t once = PTHREAD_ONCE_INIT;
+   static int64_t checked_ns;
    pthread_once(&once, ps4_mp_once);
-   return ps4_mp_state == 1;
+   const int64_t now = os_time_get_nano();
+   int64_t last = __atomic_load_n(&checked_ns, __ATOMIC_RELAXED);
+   if (now - last > 1000000000ll &&
+       __atomic_compare_exchange_n(&checked_ns, &last, now, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+      ps4_mp_read_switch();
+   return __atomic_load_n(&ps4_mp_state, __ATOMIC_ACQUIRE) == 1;
 }
 
 static void
