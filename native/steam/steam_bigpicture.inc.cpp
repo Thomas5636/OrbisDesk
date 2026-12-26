@@ -3217,7 +3217,7 @@ void DrawTab(Shell& shell) {
         for (const auto& drive : shell.drives)
           if (drive.id == id) location = Upper(DriveShort(drive));
       }
-      std::vector<int> kinds;  // 0 startup, 1 location, 2 language, 3 switch, 4 account, 5 non-Steam, 6 shortcuts, 7 Steam Online, 10 release updates, 11 download connections (8 and 9 are other branches' rows)
+      std::vector<int> kinds;  // 0 startup, 1 location, 2 language, 3 switch, 4 account, 5 non-Steam, 6 shortcuts, 7 Steam Online, 10 release updates, 11 download connections, 12 mini-app pool (8 and 9 are other branches' rows)
       if (InOrbisDesk()) {
         view.rows.push_back({"Start OrbisDesk in", StartupBigPicture() ? "STEAM BIG PICTURE" : "DESKTOP", true, false});
         kinds.push_back(0);
@@ -3228,6 +3228,8 @@ void DrawTab(Shell& shell) {
       kinds.push_back(2);
       view.rows.push_back({"Download connections", std::to_string(DownloadWorkers()), true, false});
       kinds.push_back(11);
+      view.rows.push_back({"Download more RAM (experimental)", MiniPoolOn() ? "ON" : "OFF", false, !MiniPoolOn()});
+      kinds.push_back(12);
       if (InOrbisDesk()) {
         view.rows.push_back({shell.big_picture ? "Exit to desktop" : "Restart in Steam Big Picture", "CROSS", false, true});
         kinds.push_back(3);
@@ -3278,6 +3280,14 @@ void DrawTab(Shell& shell) {
           view.detail = "Each connection carries little from a far server, so more of them download faster, up to what "
                         "the network and the drive take. Fewer leave more of the network to other things. 8 suits most.";
           view.saved = "Applies from the next download. Saved on the console in /data/orbisdesk/steam/download-workers.txt.";
+          break;
+        case 12:
+          view.lead = MiniPoolOn() ? "Downloaded: games may borrow the PS4's 768 MB mini-app memory."
+                                   : "Yes, you can finally download more RAM. Sort of.";
+          view.detail = "Experimental. When a game's own memory is full, its graphics may borrow the 768 MB the PS4 keeps "
+                        "for mini apps (the browser, the Store, Spotify), instead of crashing. Don't open those while a "
+                        "game runs, and restart the console if it misbehaves. Given back when the game closes.";
+          view.saved = "Applies from the next game start. Saved on the console as /data/orbisdesk/minipool.on.";
           break;
         case 3:
           view.lead = shell.big_picture ? "OrbisDesk restarts into the Windows desktop." : "OrbisDesk restarts into Steam Big Picture.";
@@ -3455,6 +3465,7 @@ ShellExit TabButton(Shell& shell, unsigned button) {
       kinds.push_back(1);
       kinds.push_back(2);
       kinds.push_back(11);
+      kinds.push_back(12);
       if (InOrbisDesk()) kinds.push_back(3), kinds.push_back(5), kinds.push_back(6), kinds.push_back(7), kinds.push_back(10);
       kinds.push_back(4);
       const int n = static_cast<int>(kinds.size());
@@ -3509,6 +3520,17 @@ ShellExit TabButton(Shell& shell, unsigned button) {
         const bool saved = WriteText(kDownloadWorkersFile, std::to_string(chosen) + "\n", 0644);
         note("PWSTEAM download_workers set=%d saved=%d errno=%d", chosen, saved, saved ? 0 : errno);
         if (!saved) StorageMessage("DOWNLOAD CONNECTIONS\nCOULD NOT SAVE THE SETTING.");
+      } else if (kind == 12 && button == STEAM_UI_CROSS) {
+        if (MiniPoolOn()) {
+          if (!SaveMiniPool(false)) StorageMessage("DOWNLOAD MORE RAM\nTHE SETTING COULD NOT BE SAVED.");
+        } else if (Confirm("EXPERIMENTAL", "Download more RAM?",
+                           "No RAM is actually downloaded. When a game runs out of its own memory, its graphics borrow "
+                           "up to 768 MB that the PS4 keeps for mini apps (the browser, the Store, Spotify) instead of "
+                           "crashing. Don't open those while a game runs: the console may crash or freeze. Everything "
+                           "is given back when the game closes. Applies from the next game start.",
+                           "TURN ON", "CANCEL", true, 1)) {
+          if (!SaveMiniPool(true)) StorageMessage("DOWNLOAD MORE RAM\nTHE SETTING COULD NOT BE SAVED.");
+        }
       } else if (kind == 3 && button == STEAM_UI_CROSS) {
         if (shell.big_picture) {
           const int go = GameStillRunning(shell, "EXIT TO DESKTOP", "CLOSE THE GAME AND EXIT TO DESKTOP", Shelves(shell));

@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+"""OrbisDesk (PEAK, experimental, off by default): GPU buffers may borrow the PS4's mini-app memory pool.
+
+AKA "download more RAM". Turning this on does not literally download RAM, but it is the closest a PS4 gets.
+
+A base PS4 keeps three direct memory pools: /dev/dmem1 is the game's (4608 MB here), /dev/dmem0 holds 768 MB kept
+for mini apps (the browser, the Store, Spotify) and is completely free while none runs, /dev/dmem2 is empty. On a
+long PEAK session the game pool runs out or is split into small runs: a 178962432-byte image (Unity's 4096x4096
+RGBAHalf with mips) was refused even as 1 MB pieces (patch-crema-pieces.py) with the largest free run at 14-24 MB,
+and Unity crashed on the null result. PeakMemDiet 1.9.x showed from inside the game that the mini-app allocate
+(ioctl 0xc0288010 on /dev/dmem0, libkernel's sceKernelAllocateDirectMemoryForMiniApp) succeeds for a game process,
+up to 256 MB at once, mapped CPU+GPU read-write (mmap with the PS4 protection bits on the dmem0 descriptor); the
+kernel charges it to the game's own budget (5248 MB, of which PEAK uses at most about 4.5 GB).
+
+With /data/orbisdesk/minipool.on present (Steam Big Picture: Settings, "Download more RAM"), a buffer that does not
+fit in the game pool (after the quarantine release and the pieces, as before) is taken from dmem0: each piece tries
+the game pool first, then dmem0 at the same size, before halving; a buffer under 2 MB, or one the pieces could not
+place, tries one dmem0 range. A dmem0 buffer is always a pieced buffer (one piece or more), so every mapping goes
+through ps4_pw_map, and each piece remembers its pool. Nothing changes while the file is absent, or while the game
+pool has room.
+
+Giving it back:
+  - freeing a buffer releases its dmem0 pieces, as the game pool's (and a winsys that ends frees what it can,
+    patch-crema-release.py);
+  - when the process exits normally, whatever is still borrowed is unmapped and released (atexit);
+  - each process keeps a ledger, /data/orbisdesk/minipool/<pid>.txt, of the ranges it holds. A process that crashed
+    leaves its ledger behind; the next process to allocate a GPU buffer looks at ledgers of processes that are gone,
+    and releases a range only if dmem0 still has it allocated (one the kernel already took back is left alone), then
+    deletes the ledger. This runs whether or not the setting is on.
+"radv/ps4: minipool: ..." log lines give the setting, each borrow (the first 64), and what was given back.
+
+Run by tools/vk-h0/build-mesa.sh (VARIANT=wine) after patch-crema-pieces.py, on the Mesa tree's ac_ps4_drm.c.
+"""
+import argparse, pathlib
+parser = argparse.ArgumentParser(); parser.add_argument('source', type=pathlib.Path)
+path = parser.parse_args().source
+text = path.read_text()
+marker = '/* OrbisDesk: mini-app pool (see'
+if marker in text:
+    raise SystemExit(0)
+if '/* OrbisDesk: GPU buffer pieces */' not in text:
+    raise SystemExit('patch-crema-minipool: run patch-crema-pieces.py first')
+
+HELPERS = r'''
+/* OrbisDesk: mini-app pool (see tools/vk-h0/patch-crema-minipool.py). "Download more RAM": /dev/dmem0. */
+#include <dirent.h>
+
+#define PS4_MP_SWITCH "/data/orbisdesk/minipool.on"
+#define PS4_MP_LEDGER_DIR "/data/orbisdesk/minipool"
+#define PS4_MP_POOL_BYTES (768ull << 20)
+#define PS4_MP_MAX 4096u
+
+/* a raw FreeBSD system call: the result, or -errno (carry set) */
+static long
+ps4_mp_sys(long n, long a1, long a2, long a3, long a4, long a5, long a6)
+{
+   register long r10 __asm__("r10") = a4;
+   register long r8 __asm__("r8") = a5;
+   register long r9 __asm__("r9") = a6;
+   long ret;
+   unsigned char cf;
+   __asm__ volatile("syscall\n\tsetc %1"
+                    : "=a"(ret), "=q"(cf), "+r"(r10), "+r"(r8), "+r"(r9)
+                    : "a"(n), "D"(a1), "S"(a2), "d"(a3)
+                    : "rcx", "r11", "memory", "cc");
+   return cf ? -ret : ret;
+}
+
+static pthread_mutex_t ps4_mp_lock = PTHREAD_MUTEX_INITIALIZER;
+static int ps4_mp_state = -1; /* -1 not looked at yet, 0 off, 1 on */
+static long ps4_mp_fd = -1;
+static struct {
+   off_t phys;
+   uint64_t len;
+} ps4_mp_held[PS4_MP_MAX];
+static unsigned ps4_mp_nheld;
+static uint64_t ps4_mp_bytes, ps4_mp_peak;
+
+static long
+ps4_mp_open(void)
+{
+   if (ps4_mp_fd < 0) {
+      const long fd = ps4_mp_sys(5, (long)"/dev/dmem0", 2 /* O_RDWR */, 0, 0, 0, 0);
+      if (fd >= 0)
+         ps4_mp_fd = fd;
+   }
+   return ps4_mp_fd;
+}
+
+/* largest free run of dmem0 within [start, end); -errno */
+static int64_t
+ps4_mp_free_run(long fd, uint64_t start, uint64_t end, off_t *at)
+{
+   uint64_t q[4] = {start, end, PS4_PAGE, 0};
+   const long r = ps4_mp_sys(54, fd, (long)0xc0208016ul, (long)q, 0, 0, 0);
+   if (r < 0)
+      return r;
+   if (at)
+      *at = (off_t)q[0];
+   return (int64_t)q[3];
+}
+
+/* the process's ledger of what it holds (ps4_mp_lock held); rewritten whole: borrows are rare */
+static void
+ps4_mp_write_ledger(void)
+{
+   char name[96];
+   snprintf(name, sizeof(name), PS4_MP_LEDGER_DIR "/%d.txt", (int)ps4_mp_sys(20, 0, 0, 0, 0, 0, 0) /* getpid */);
+   if (!ps4_mp_nheld) {
+      unlink(name);
+      return;
+   }
+   mkdir("/data/orbisdesk", 0777);
+   mkdir(PS4_MP_LEDGER_DIR, 0777);
+   char tmp[112];
+   snprintf(tmp, sizeof(tmp), "%s.new", name);
+   FILE *f = fopen(tmp, "w");
+   if (!f)
+      return;
+   for (unsigned i = 0; i < ps4_mp_nheld; i++)
+      fprintf(f, "%llx %llx\n", (unsigned long long)ps4_mp_held[i].phys, (unsigned long long)ps4_mp_held[i].len);
+   fclose(f);
+   rename(tmp, name);
+}
+
+static void
+ps4_mp_note(off_t phys, uint64_t len, bool held)
+{
+   pthread_mutex_lock(&ps4_mp_lock);
+   if (held) {
+      if (ps4_mp_nheld < PS4_MP_MAX) {
+         ps4_mp_held[ps4_mp_nheld].phys = phys;
+         ps4_mp_held[ps4_mp_nheld].len = len;
+         ps4_mp_nheld++;
+      }
+      ps4_mp_bytes += len;
+      ps4_mp_peak = MAX2(ps4_mp_peak, ps4_mp_bytes);
+   } else {
+      for (unsigned i = 0; i < ps4_mp_nheld; i++)
+         if (ps4_mp_held[i].phys == phys) {
+            ps4_mp_held[i] = ps4_mp_held[--ps4_mp_nheld];
+            break;
+         }
+      ps4_mp_bytes -= MIN2(len, ps4_mp_bytes);
+   }
+   ps4_mp_write_ledger();
+   pthread_mutex_unlock(&ps4_mp_lock);
+}
+
+/* one range of dmem0; 0 or -errno */
+static int
+ps4_mp_alloc(uint64_t len, uint64_t align, int type, off_t *phys)
+{
+   const long fd = ps4_mp_open();
+   if (fd < 0)
+      return (int)fd;
+   long r = -1;
+   /* garlic (write-combined) was not tried on this pool by PeakMemDiet; onion (type 0) was */
+   for (int t = type;; t = 0) {
+      uint64_t q[5] = {0, PS4_MP_POOL_BYTES, len, align, (uint64_t)(uint32_t)t};
+      r = ps4_mp_sys(54, fd, (long)0xc0288010ul, (long)q, 0, 0, 0);
+      if (r >= 0) {
+         *phys = (off_t)q[0];
+         ps4_mp_note(*phys, len, true);
+         return 0;
+      }
+      if (t == 0)
+         break;
+   }
+   return (int)r;
+}
+
+static int
+ps4_mp_release(off_t phys, uint64_t len)
+{
+   const long fd = ps4_mp_open();
+   if (fd < 0)
+      return (int)fd;
+   uint64_t q[2] = {(uint64_t)phys, len};
+   const long r = ps4_mp_sys(54, fd, (long)0x80108002ul, (long)q, 0, 0, 0);
+   if (r >= 0)
+      ps4_mp_note(phys, len, false);
+   return (int)r;
+}
+
+/* maps len bytes of dmem0 at phys to *addr (MAP_SHARED, plus PS4_MAP_FIXED from flags); 0 or -errno */
+static int
+ps4_mp_map(void **addr, uint64_t len, int prot, int flags, off_t phys)
+{
+   const long fd = ps4_mp_open();
+   if (fd < 0)
+      return (int)fd;
+   const long a = ps4_mp_sys(477, (long)*addr, (long)len, prot, 1 /* MAP_SHARED */ | (flags & PS4_MAP_FIXED), fd,
+                             (long)phys);
+   if (a < 0 && a > -4096)
+      return (int)a;
+   *addr = (void *)a;
+   return 0;
+}
+
+/* what a process that ended without giving back left (the first allocation of each process) */
+static void
+ps4_mp_recover(void)
+{
+   DIR *d = opendir(PS4_MP_LEDGER_DIR);
+   if (!d)
+      return;
+   const int self = (int)ps4_mp_sys(20, 0, 0, 0, 0, 0, 0) /* getpid */;
+   struct dirent *e;
+   while ((e = readdir(d))) {
+      char *end = NULL;
+      const long pid = strtol(e->d_name, &end, 10);
+      if (pid <= 0 || pid == self || !end || strcmp(end, ".txt"))
+         continue;
+      if (ps4_mp_sys(37, pid, 0, 0, 0, 0, 0) != -ESRCH) /* kill(pid, 0) */
+         continue; /* still running (or not ours to judge) */
+      char name[96];
+      snprintf(name, sizeof(name), PS4_MP_LEDGER_DIR "/%ld.txt", pid);
+      FILE *f = fopen(name, "r");
+      if (!f)
+         continue;
+      const long fd = ps4_mp_open();
+      unsigned long long phys, len;
+      unsigned ranges = 0, released = 0, gone = 0;
+      uint64_t bytes = 0;
+      while (fd >= 0 && fscanf(f, "%llx %llx", &phys, &len) == 2) {
+         ranges++;
+         off_t at = -1;
+         const int64_t run = ps4_mp_free_run(fd, phys, phys + len, &at);
+         if (run >= (int64_t)len && at == (off_t)phys) {
+            gone++; /* the kernel took it back when the process ended */
+            continue;
+         }
+         uint64_t q[2] = {phys, len};
+         if (ps4_mp_sys(54, fd, (long)0x80108002ul, (long)q, 0, 0, 0) >= 0) {
+            released++;
+            bytes += len;
+         }
+      }
+      fclose(f);
+      unlink(name);
+      ps4_log("radv/ps4: minipool: process %ld ended holding %u dmem0 ranges: %u released now (%llu MB), %u "
+              "already given back by the kernel\n",
+              pid, ranges, released, (unsigned long long)(bytes >> 20), gone);
+   }
+   closedir(d);
+}
+
+static void
+ps4_mp_at_exit(void)
+{
+   pthread_mutex_lock(&ps4_mp_lock);
+   const unsigned n = ps4_mp_nheld;
+   const uint64_t bytes = ps4_mp_bytes, peak = ps4_mp_peak;
+   pthread_mutex_unlock(&ps4_mp_lock);
+   if (!n)
+      return;
+   /* the buffers' users are gone: unmapping is not possible here (their addresses are not kept per range),
+    * so the ranges go back and the kernel drops the mappings with the process */
+   unsigned released = 0;
+   while (1) {
+      pthread_mutex_lock(&ps4_mp_lock);
+      if (!ps4_mp_nheld) {
+         pthread_mutex_unlock(&ps4_mp_lock);
+         break;
+      }
+      const off_t phys = ps4_mp_held[ps4_mp_nheld - 1].phys;
+      const uint64_t len = ps4_mp_held[ps4_mp_nheld - 1].len;
+      pthread_mutex_unlock(&ps4_mp_lock);
+      if (ps4_mp_release(phys, len))
+         ps4_mp_note(phys, len, false); /* drop it from the ledger anyway: the kernel will have it */
+      else
+         released++;
+   }
+   ps4_log("radv/ps4: minipool: exit: %u ranges (%llu MB) still borrowed, %u given back; at most %llu MB was "
+           "borrowed at once\n",
+           n, (unsigned long long)(bytes >> 20), released, (unsigned long long)(peak >> 20));
+}
+
+static void
+ps4_mp_once(void)
+{
+   ps4_mp_recover();
+   struct stat st;
+   ps4_mp_state = stat(PS4_MP_SWITCH, &st) == 0;
+   if (!ps4_mp_state)
+      return;
+   const long fd = ps4_mp_open();
+   off_t at = 0;
+   const int64_t run = fd >= 0 ? ps4_mp_free_run(fd, 0, PS4_MP_POOL_BYTES, &at) : fd;
+   ps4_log("radv/ps4: minipool: on (" PS4_MP_SWITCH "): buffers the game pool can't fit borrow /dev/dmem0 "
+           "(%s, largest free run %lld MB)\n",
+           fd >= 0 ? "opened" : "can't open", (long long)(run > 0 ? run >> 20 : run));
+   if (fd < 0)
+      ps4_mp_state = 0;
+   else
+      atexit(ps4_mp_at_exit);
+}
+
+static bool
+ps4_mp_enabled(void)
+{
+   static pthread_once_t once = PTHREAD_ONCE_INIT;
+   pthread_once(&once, ps4_mp_once);
+   return ps4_mp_state == 1;
+}
+
+static void
+ps4_mp_logged(const char *what, uint64_t len, int r)
+{
+   static unsigned logged;
+   if (logged++ < 64)
+      ps4_log("radv/ps4: minipool: %s %llu bytes from dmem0: %s (%llu MB borrowed now)\n", what,
+              (unsigned long long)len, r ? "no room there either" : "borrowed",
+              (unsigned long long)(__atomic_load_n(&ps4_mp_bytes, __ATOMIC_RELAXED) >> 20));
+}
+'''
+
+edits = [
+    # each piece remembers its pool
+    ('''struct ps4_pw_piece {
+   off_t phys;
+   uint64_t len;
+};
+#define PS4_PW_PIECES_FROM 0x200000ull /* buffers smaller than this stay one range */
+#define PS4_PW_PIECE_MIN 0x100000ull
+#define PS4_PW_PIECES_MAX 1024u
+''', '''struct ps4_pw_piece {
+   off_t phys;
+   uint64_t len;
+   int pool; /* OrbisDesk: mini-app pool: 0 the game's (libkernel), 1 /dev/dmem0 */
+};
+#define PS4_PW_PIECES_FROM 0x200000ull /* buffers smaller than this stay one range */
+#define PS4_PW_PIECE_MIN 0x100000ull
+#define PS4_PW_PIECES_MAX 1024u
+''' + HELPERS),
+    # releasing a piece goes to its pool
+    ('''   for (unsigned i = 0; i < n; i++)
+      sceKernelReleaseDirectMemory(p[i].phys, p[i].len);
+''', '''   for (unsigned i = 0; i < n; i++) {
+      if (p[i].pool) {
+         const int rr = ps4_mp_release(p[i].phys, p[i].len);
+         if (rr)
+            ps4_log("radv/ps4: minipool: giving back %#llx bytes at %#llx failed (%d)\\n",
+                    (unsigned long long)p[i].len, (unsigned long long)p[i].phys, rr);
+      } else {
+         sceKernelReleaseDirectMemory(p[i].phys, p[i].len);
+      }
+   }
+'''),
+    # a piece tries dmem0 at the same size before halving
+    ('''      off_t phys;
+      r = sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), want, align, type, &phys);
+      if (r) {
+         if (chunk / 2 < min)
+            break;
+         chunk /= 2;
+         continue;
+      }
+      p[n].phys = phys;
+      p[n].len = want;
+      n++;
+''', '''      off_t phys;
+      int pool = 0;
+      r = sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), want, align, type, &phys);
+      if (r && ps4_mp_enabled() && !ps4_mp_alloc(want, align, type, &phys)) {
+         r = 0;
+         pool = 1;
+      }
+      if (r) {
+         if (chunk / 2 < min)
+            break;
+         chunk /= 2;
+         continue;
+      }
+      p[n].phys = phys;
+      p[n].len = want;
+      p[n].pool = pool;
+      n++;
+'''),
+    # mapping a piece goes to its pool
+    ('''         r = sceKernelMapDirectMemory(&at, hi - lo, prot, PS4_MAP_FIXED, b->pw_pieces[i].phys + (lo - start),
+                                      PS4_PAGE);
+''', '''         r = b->pw_pieces[i].pool
+                ? ps4_mp_map(&at, hi - lo, prot, PS4_MAP_FIXED, b->pw_pieces[i].phys + (lo - start))
+                : sceKernelMapDirectMemory(&at, hi - lo, prot, PS4_MAP_FIXED, b->pw_pieces[i].phys + (lo - start),
+                                           PS4_PAGE);
+'''),
+    # the last try: one dmem0 range, as a buffer of one piece
+    ('''   if (r) {
+      ps4_log("radv/ps4: allocating %llu bytes of direct memory failed (%#x)\\n",
+              (unsigned long long)bo->size, r);
+''', '''   if (r && ps4_mp_enabled()) {
+      off_t phys;
+      const int mr = ps4_mp_alloc(bo->size + PS4_TAIL, align, type, &phys);
+      if (!mr && (bo->pw_pieces = calloc(1, sizeof(*bo->pw_pieces)))) {
+         bo->pw_pieces[0] = (struct ps4_pw_piece){.phys = phys, .len = bo->size + PS4_TAIL, .pool = 1};
+         bo->pw_npieces = 1;
+         bo->phys = phys;
+         r = 0;
+      } else if (!mr) {
+         ps4_mp_release(phys, bo->size + PS4_TAIL);
+      }
+      ps4_mp_logged("bo of", bo->size, r);
+   }
+   if (r) {
+      ps4_log("radv/ps4: allocating %llu bytes of direct memory failed (%#x)\\n",
+              (unsigned long long)bo->size, r);
+'''),
+    # the pieces' report says how many came from dmem0
+    ('''      if (logged++ < 32)
+         ps4_log("radv/ps4: bo of %llu bytes %s %u pieces (no single free range: %#x)\\n",
+                 (unsigned long long)bo->size, r ? "did not fit in" : "in", bo->pw_npieces, single);
+''', '''      unsigned borrowed = 0;
+      for (unsigned i = 0; !r && i < bo->pw_npieces; i++)
+         borrowed += bo->pw_pieces[i].pool;
+      if (logged++ < 32 || borrowed)
+         ps4_log("radv/ps4: bo of %llu bytes %s %u pieces, %u from dmem0 (no single free range: %#x)\\n",
+                 (unsigned long long)bo->size, r ? "did not fit in" : "in", bo->pw_npieces, borrowed, single);
+'''),
+    # a crashed process's leftovers are looked at with the first buffer, setting on or off
+    ('''   simple_mtx_lock(&dev->lock);
+   ps4_run_deferred(dev);
+   simple_mtx_unlock(&dev->lock);
+   int r = sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), bo->size + PS4_TAIL,
+''', '''   (void)ps4_mp_enabled(); /* OrbisDesk: mini-app pool: reads the switch and recovers once per process */
+   simple_mtx_lock(&dev->lock);
+   ps4_run_deferred(dev);
+   simple_mtx_unlock(&dev->lock);
+   int r = sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), bo->size + PS4_TAIL,
+'''),
+]
+for old, new in edits:
+    if text.count(old) != 1:
+        raise SystemExit('patch-crema-minipool: unexpected context (%d matches): %s' % (text.count(old), old[:70]))
+    text = text.replace(old, new, 1)
+path.write_text(text)
+print('crema minipool', path)
