@@ -6,7 +6,7 @@ Un interruptor opcional en los ajustes de Big Picture, desactivado por defecto, 
 
 ## Dos partes, ambas necesarias
 
-1. **El préstamo** ([patch-crema-minipool.py](../tools/vk-h0/patch-crema-minipool.py)): cuando al pool del juego (`/dev/dmem1`, 4608 MB) le quedan menos de 4096 MB libres (poco después de arrancar un juego), o no cabe un búfer, los búferes de GPU salen del pool de mini-apps (`/dev/dmem0`, 768 MB) hasta que se llena. `reserve_mb=N` en el archivo del interruptor cambia el umbral.
+1. **El préstamo** ([patch-crema-minipool.py](../tools/vk-h0/patch-crema-minipool.py)): los gráficos usan primero el pool de mini-apps (`/dev/dmem0`, 768 MB). En cuanto al pool del juego (`/dev/dmem1`, 4608 MB) le quedan menos de 4096 MB libres, poco después de arrancar un juego, los búferes de GPU de 1 MB o más salen del pool de mini-apps hasta que se llena, y después del pool del juego como antes. También se toma prestado un búfer que no cabe en el pool del juego. `reserve_mb=N` en el archivo del interruptor cambia el umbral.
 2. **El límite** ([hw_dmem_budget.h](../native/hw_dmem_budget.h)): el kernel cuenta los dos pools juntos y detiene su total en unos 4607 MB. Se pueden tomar búferes prestados sin la parte siguiente, pero solo ocupan el lugar de memoria del pool del juego. En modo Root, el título escribe 5376 MB en `kern.dmem.game_budget_limit`, el sysctl que escribe `sceKernelSetGameDirectMemoryLimit` de libkernel. Lo hace en cada arranque y al activar el interruptor. El registro de la ejecución tiene una línea `PWDMEM budget` por intento.
 
 El techo pasa a ser todo el presupuesto de memoria directa de la aplicación, 5248 MB: unos 640 MB más que antes, no los 768 MB completos.
@@ -20,7 +20,7 @@ Medido con un plugin de diagnóstico dentro de un juego de Unity (Vulkan) en una
 | Límite sin escribir | 0 MB |
 | Límite escrito | 640 MB (el presupuesto marcaba 5247 de 5248 MB) |
 
-En una ejecución posterior del juego el presupuesto marcaba 5248 de 5248 MB. Estas ejecuciones escribieron el valor desde el proceso del juego con las mismas llamadas al sistema; **la forma de este cambio, escrita por el propio OrbisDesk, todavía no se ha ejecutado en una consola.**
+En una ejecución posterior del juego el presupuesto marcaba 5248 de 5248 MB. Estas ejecuciones escribieron el valor desde el proceso del juego con las mismas llamadas al sistema. La escritura del propio OrbisDesk ha funcionado después en la misma consola (`PWDMEM budget who=jailbreak raised limit_mb=5376 ... errno=0`, dos ejecuciones).
 
 ## Límites y riesgos
 
