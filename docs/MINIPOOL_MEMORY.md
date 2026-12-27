@@ -6,7 +6,7 @@ An opt-in switch in Big Picture's settings, off by default, saved as `/data/orbi
 
 ## Two parts, both needed
 
-1. **Borrowing** ([patch-crema-minipool.py](../tools/vk-h0/patch-crema-minipool.py)): when the game's pool (`/dev/dmem1`, 4608 MB) has under 512 MB free, or cannot fit a buffer, GPU buffers come from the mini-app pool (`/dev/dmem0`, 768 MB).
+1. **Borrowing** ([patch-crema-minipool.py](../tools/vk-h0/patch-crema-minipool.py)): when the game's pool (`/dev/dmem1`, 4608 MB) has under 4096 MB free (soon after a game starts), or cannot fit a buffer, GPU buffers come from the mini-app pool (`/dev/dmem0`, 768 MB) until it is full. `reserve_mb=N` in the switch file changes the threshold.
 2. **The limit** ([hw_dmem_budget.h](../native/hw_dmem_budget.h)): the kernel counts both pools together and stops their total at about 4607 MB. Buffers can be borrowed without the next part, but they only take the place of game-pool memory. In Root mode, the title writes 5376 MB to `kern.dmem.game_budget_limit`, the sysctl libkernel's `sceKernelSetGameDirectMemoryLimit` writes. It does so at each start and when the switch is turned on. The run log has one `PWDMEM budget` line per attempt.
 
 The app's whole direct memory budget, 5248 MB, is then the ceiling: about 640 MB more than before, not the full 768 MB.

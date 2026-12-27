@@ -14,13 +14,14 @@ kernel charges it to the game's own budget (5248 MB, of which PEAK uses at most 
 
 With /data/orbisdesk/minipool.on present (Steam Big Picture: Settings, "Extra 700 MB of RAM patch"):
 
-  - The reserve (since the second version): while the game pool has less than 512 MB free, every new GPU buffer of
-    1 MB or more is taken from dmem0 first, so the last 512 MB of the game pool stays for Wine (its commits of 1 MiB or
-    more are game-pool direct memory too, W175) and the game's other memory. The first version borrowed only once the
-    game pool had no room left at all: by then Wine had nothing left either, and its next commit failed ("WINE VM
-    commit_backing ... no memory", PEAK run-0038), so the borrowed memory helped the graphics only. With the reserve
-    the borrowed 768 MB still holds graphics, and the game-pool memory it spares is what Wine gets. "reserve_mb=N" in
-    the switch file sets the reserve (0 turns it off: borrow only when nothing else fits).
+  - Borrow first (the reserve): while the game pool has less than 4096 MB free, which is soon after a game starts,
+    every new GPU buffer of 1 MB or more is taken from dmem0 first, until dmem0 is full; then the game pool is used
+    as before. The game-pool memory this spares is what Wine (whose commits of 1 MiB or more are game-pool direct
+    memory too, W175) and the rest of the game get. The first version borrowed only once the game pool had no room
+    left at all: by then Wine had nothing left either ("WINE VM commit_backing ... no memory", PEAK run-0038). The
+    second kept a 512 MB reserve, which a game whose large graphics allocations all come before that point never
+    used in time (Egging On: main pool full with 315 MB of dmem0 still free; with 4096 it reached 5108 MB instead of
+    4849). "reserve_mb=N" in the switch file sets the reserve (0 turns it off: borrow only when nothing else fits).
     The game pool's free bytes come from a walk of its allocated ranges (sceKernelDirectMemoryQuery, as
     platform/ps4/pw_wine_memory.c), at most every 250 ms; what Crema takes from the game pool in between is subtracted.
     A buffer taken for the reserve must get the memory type it asked for: garlic (write-combined, the GPU's fast
@@ -71,7 +72,7 @@ HELPERS = r'''
 #define PS4_MP_LEDGER_DIR "/data/orbisdesk/minipool"
 #define PS4_MP_POOL_BYTES (768ull << 20)
 #define PS4_MP_MAX 4096u
-#define PS4_MP_RESERVE_DEFAULT_MB 512ull
+#define PS4_MP_RESERVE_DEFAULT_MB 4096ull
 
 int sceKernelDirectMemoryQuery(off_t offset, int flags, void *info, size_t info_size);
 

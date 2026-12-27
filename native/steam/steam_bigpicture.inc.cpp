@@ -3784,9 +3784,8 @@ void DrawTab(Shell& shell) {
           view.saved = "Applies from the next download. Saved on the console in /data/orbisdesk/steam/download-workers.txt.";
           break;
         case 16:
-          view.lead = "Hijacks the 768 MB the PS4 keeps for its media apps (Spotify, YouTube, the browser): once a game "
-                      "is down to its last 512 MB, new graphics memory comes from there, so that 512 MB stays for the "
-                      "rest of the game.";
+          view.lead = "Hijacks the 768 MB the PS4 keeps for its media apps (Spotify, YouTube, the browser): a game's "
+                      "graphics go there first, leaving more of its own memory for everything else.";
           view.detail = "Experimental and barely tested: it can crash or break the PS4 in unexpected ways. Close every "
                         "background app (Spotify, YouTube, the browser) before playing and don't open one during a game. "
                         "The memory goes back when the game closes. Restart the console if anything acts strange. "
@@ -4085,8 +4084,8 @@ ShellExit TabButton(Shell& shell, unsigned button) {
           if (!SaveMiniPool(false)) StorageMessage("EXTRA 700 MB OF RAM PATCH\nTHE SETTING COULD NOT BE SAVED.");
         } else if (Confirm("EXPERIMENTAL", "Enable the extra 700 MB of RAM patch?",
                            "The PS4 keeps 768 MB for its media apps (Spotify, YouTube, the browser). This patch "
-                           "hijacks it: when a game gets low on memory, its graphics borrow from there, leaving its last "
-                           "512 MB for everything else. Close every background app first and don't open one during a "
+                           "hijacks it: a game's graphics go there first, leaving more of its own memory for everything "
+                           "else. Close every background app first and don't open one during a "
                            "game. As root it also raises the kernel's game memory limit (base PS4 only), which stays "
                            "raised after turning this off: restart the console then. It has barely been tested and can "
                            "crash or break the PS4. The borrowed memory goes back when the game closes. (No, it "

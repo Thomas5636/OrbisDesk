@@ -6,7 +6,7 @@ Un interruptor opcional en los ajustes de Big Picture, desactivado por defecto, 
 
 ## Dos partes, ambas necesarias
 
-1. **El préstamo** ([patch-crema-minipool.py](../tools/vk-h0/patch-crema-minipool.py)): cuando al pool del juego (`/dev/dmem1`, 4608 MB) le quedan menos de 512 MB libres, o no cabe un búfer, los búferes de GPU salen del pool de mini-apps (`/dev/dmem0`, 768 MB).
+1. **El préstamo** ([patch-crema-minipool.py](../tools/vk-h0/patch-crema-minipool.py)): cuando al pool del juego (`/dev/dmem1`, 4608 MB) le quedan menos de 4096 MB libres (poco después de arrancar un juego), o no cabe un búfer, los búferes de GPU salen del pool de mini-apps (`/dev/dmem0`, 768 MB) hasta que se llena. `reserve_mb=N` en el archivo del interruptor cambia el umbral.
 2. **El límite** ([hw_dmem_budget.h](../native/hw_dmem_budget.h)): el kernel cuenta los dos pools juntos y detiene su total en unos 4607 MB. Se pueden tomar búferes prestados sin la parte siguiente, pero solo ocupan el lugar de memoria del pool del juego. En modo Root, el título escribe 5376 MB en `kern.dmem.game_budget_limit`, el sysctl que escribe `sceKernelSetGameDirectMemoryLimit` de libkernel. Lo hace en cada arranque y al activar el interruptor. El registro de la ejecución tiene una línea `PWDMEM budget` por intento.
 
 El techo pasa a ser todo el presupuesto de memoria directa de la aplicación, 5248 MB: unos 640 MB más que antes, no los 768 MB completos.
