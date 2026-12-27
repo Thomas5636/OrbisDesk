@@ -376,14 +376,29 @@ ps4_mp_enabled(void)
    return __atomic_load_n(&ps4_mp_state, __ATOMIC_ACQUIRE) == 1;
 }
 
+/* the first 64 borrows and, counted apart, the first 64 refusals with dmem0's error and largest free run: a refusal
+ * while dmem0 has room points at the process's direct-memory budget (EAGAIN, 35) rather than the pool (run-0005:
+ * 475 MB borrowed, then a 3.9 MB buffer refused, and the 64 log lines were already spent on borrows) */
 static void
 ps4_mp_logged(const char *what, uint64_t len, int r)
 {
-   static unsigned logged;
-   if (logged++ < 64)
-      ps4_log("radv/ps4: minipool: %s %llu bytes from dmem0: %s (%llu MB borrowed now)\n", what,
-              (unsigned long long)len, r ? "no room there either" : "borrowed",
-              (unsigned long long)(__atomic_load_n(&ps4_mp_bytes, __ATOMIC_RELAXED) >> 20));
+   static unsigned borrowed, refused;
+   const uint64_t now = __atomic_load_n(&ps4_mp_bytes, __ATOMIC_RELAXED) >> 20;
+   if (!r) {
+      if (borrowed++ < 64)
+         ps4_log("radv/ps4: minipool: %s %llu bytes from dmem0: borrowed (%llu MB borrowed now)\n", what,
+                 (unsigned long long)len, (unsigned long long)now);
+      return;
+   }
+   if (refused++ >= 64)
+      return;
+   const long fd = ps4_mp_open();
+   off_t at = 0;
+   const int64_t run = fd >= 0 ? ps4_mp_free_run(fd, 0, PS4_MP_POOL_BYTES, &at) : fd;
+   ps4_log("radv/ps4: minipool: %s %llu bytes from dmem0: refused, error %d%s (%llu MB borrowed now, dmem0 largest "
+           "free run %lld MB)\n", what, (unsigned long long)len, -r,
+           -r == 35 ? " EAGAIN: the process's direct-memory budget, not the pool" : -r == 12 ? " ENOMEM: the pool is full" : "",
+           (unsigned long long)now, (long long)(run > 0 ? run >> 20 : run));
 }
 
 /* the game pool's free bytes: its size minus what its allocated ranges cover, or -1 when the walk did not finish.
@@ -494,6 +509,8 @@ ps4_mp_prefer(struct amdgpu_bo *bo, uint64_t align, int type)
          ps4_mp_garlic_refused = true;
          ps4_log("radv/ps4: minipool: dmem0 refuses memory type %d (garlic): no reserve, buffers stay in the game "
                  "pool and borrow (as onion) only when nothing else fits\n", type);
+      } else {
+         ps4_mp_logged("reserve: bo of", bo->size, r);
       }
       return -1;
    }
@@ -596,7 +613,7 @@ edits = [
       } else if (!mr) {
          ps4_mp_release(phys, bo->size + PS4_TAIL);
       }
-      ps4_mp_logged("bo of", bo->size, r);
+      ps4_mp_logged("bo of", bo->size, mr);
    }
    if (r) {
       ps4_log("radv/ps4: allocating %llu bytes of direct memory failed (%#x)\\n",
