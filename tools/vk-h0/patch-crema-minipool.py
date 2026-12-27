@@ -25,7 +25,7 @@ With /data/orbisdesk/minipool.on present (Steam Big Picture: Settings, "Extra 70
     The game pool's free bytes come from a walk of its allocated ranges (sceKernelDirectMemoryQuery, as
     platform/ps4/pw_wine_memory.c), at most every 250 ms; what Crema takes from the game pool in between is subtracted.
     A buffer taken for the reserve must get the memory type it asked for: garlic (write-combined, the GPU's fast
-    path) was never tried on dmem0, and a texture silently put in onion memory could make the GPU slower; if dmem0
+    path) works on dmem0 on a base PS4, FW 9.00 (run-0005), but is untested elsewhere, and a texture silently put in onion memory could make the GPU slower; if dmem0
     refuses garlic, buffers stay in the game pool as before and it is logged once.
   - The last resort (the first version): a buffer that does not fit in the game pool (after the quarantine release
     and the pieces, as before) is taken from dmem0: each piece tries the game pool first, then dmem0 at the same size,
@@ -194,7 +194,7 @@ ps4_mp_alloc(uint64_t len, uint64_t align, int type, bool exact, off_t *phys)
    if (fd < 0)
       return (int)fd;
    long r = -1;
-   /* garlic (write-combined) was not tried on this pool by PeakMemDiet; onion (type 0) was */
+   /* garlic (write-combined) works on this pool on a base PS4, FW 9.00; elsewhere it is untested */
    for (int t = type;; t = 0) {
       uint64_t q[5] = {0, PS4_MP_POOL_BYTES, len, align, (uint64_t)(uint32_t)t};
       r = ps4_mp_sys(54, fd, (long)0xc0288010ul, (long)q, 0, 0, 0);

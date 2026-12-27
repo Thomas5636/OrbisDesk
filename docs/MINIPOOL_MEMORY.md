@@ -20,7 +20,7 @@ Measured with a diagnostic plugin inside a Unity game (Vulkan) on a base PS4, fi
 | Limit not written | 0 MB |
 | Limit written | 640 MB (budget read 5247 of 5248 MB) |
 
-In a later game run the budget read 5248 of 5248 MB. These runs wrote the value from the game's process with the same system calls. OrbisDesk's own write has since succeeded on the same console (`PWDMEM budget who=jailbreak raised limit_mb=5376 ... errno=0`, two runs).
+In a later game run the budget read 5248 of 5248 MB. These runs wrote the value from the game's process with the same system calls. The kernel has since accepted OrbisDesk's own write on the same console (`PWDMEM budget who=jailbreak raised limit_mb=5376 ... errno=0`, two runs). **It is not confirmed that this write alone lifts the limit:** the plugin may have raised it earlier in the same console session, so this still needs a run after a restart with the plugin's own raise off.
 
 ## Limits and risks
 
@@ -28,7 +28,7 @@ In a later game run the budget read 5248 of 5248 MB. These runs wrote the value 
 - Only firmware 9.00 was tested.
 - **Turning the switch off does not lower the limit.** The sysctl cannot be read, and writing 4608 MB back was refused (`EINVAL`). Whether it lasts until the console restarts is not known, so restart the console after turning the switch off.
 - The memory belongs to the system's mini-apps. Close background apps and don't open one during a game.
-- Memory readouts show 768 MB more in total, although about 640 MB can be used.
+- Memory readouts show 768 MB more in total, although about 640 MB can be used. Known bug: when part of the mini-app pool is already in use, counting its free memory fails (`PWMEM minipool counted ... free=-1`) and MangoHud's RAM figure leaves the pool out.
 - A game that fills the new ceiling still runs out of memory.
 
 ## Console test

@@ -20,7 +20,7 @@ Medido con un plugin de diagnóstico dentro de un juego de Unity (Vulkan) en una
 | Límite sin escribir | 0 MB |
 | Límite escrito | 640 MB (el presupuesto marcaba 5247 de 5248 MB) |
 
-En una ejecución posterior del juego el presupuesto marcaba 5248 de 5248 MB. Estas ejecuciones escribieron el valor desde el proceso del juego con las mismas llamadas al sistema. La escritura del propio OrbisDesk ha funcionado después en la misma consola (`PWDMEM budget who=jailbreak raised limit_mb=5376 ... errno=0`, dos ejecuciones).
+En una ejecución posterior del juego el presupuesto marcaba 5248 de 5248 MB. Estas ejecuciones escribieron el valor desde el proceso del juego con las mismas llamadas al sistema. El kernel ha aceptado después la escritura del propio OrbisDesk en la misma consola (`PWDMEM budget who=jailbreak raised limit_mb=5376 ... errno=0`, dos ejecuciones). **No está confirmado que esa escritura por sí sola suba el límite:** el plugin pudo haberlo subido antes en la misma sesión de la consola, así que falta una ejecución tras reiniciar y con la subida del plugin desactivada.
 
 ## Límites y riesgos
 
@@ -28,7 +28,7 @@ En una ejecución posterior del juego el presupuesto marcaba 5248 de 5248 MB. Es
 - Solo se probó el firmware 9.00.
 - **Desactivar el interruptor no baja el límite.** El sysctl no se puede leer, y volver a escribir 4608 MB fue rechazado (`EINVAL`). No se sabe si dura hasta que se reinicia la consola, así que reinicia la consola después de desactivar el interruptor.
 - La memoria pertenece a las mini-apps del sistema. Cierra las aplicaciones en segundo plano y no abras ninguna durante un juego.
-- Las lecturas de memoria muestran 768 MB más en total, aunque se pueden usar unos 640 MB.
+- Las lecturas de memoria muestran 768 MB más en total, aunque se pueden usar unos 640 MB. Fallo conocido: cuando parte del pool de mini-apps ya está en uso, el recuento de su memoria libre falla (`PWMEM minipool counted ... free=-1`) y la cifra de RAM de MangoHud deja fuera el pool.
 - Un juego que llene el nuevo techo se sigue quedando sin memoria.
 
 ## Prueba en consola
