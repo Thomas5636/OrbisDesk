@@ -63,3 +63,8 @@ hardware = (ROOT / 'native/wine_hardware.c').read_text()
 assert 'pw_hw_dmem_budget("jailbreak");' in hardware and 'if(!jailbroken||stat("/data/orbisdesk/minipool.on",&st)) return;' in hardware
 assert 'pw_hw_dmem_budget("switch");' in (ROOT / 'native/steam/steam_bigpicture_state.inc.cpp').read_text()
 print('PASS: called at the jailbreak and from the switch')
+
+# the hosted client is a separate object: a hook the bootstrap ELF lacks must be listed or its build stops
+listed = (ROOT / 'tools/build-steam-hosted.py').read_text().split('NEW_IMPORTS={')[1].split('\nsha=')[0]
+assert "'pw_hw_dmem_budget'" in listed
+print('PASS: the hosted client may import the hook')

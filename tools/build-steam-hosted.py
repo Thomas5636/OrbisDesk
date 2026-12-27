@@ -72,6 +72,8 @@ NEW_IMPORTS={'sceNetRecv','sceNetResolverAbort','sceNetGetDnsInfo','__pthread_cl
              # Steam Big Picture and release version accessors (native/wine_hardware.c, native/hw_overlay.c), weak
              'pw_hw_bigpicture_boot','pw_hw_bigpicture_ready','pw_hw_restart_mode','pw_hw_close_title',
              'pw_hw_open_programs','pw_hw_app_version','pw_hw_dev_build','pw_hw_share_steam','pw_hw_steam_modes','pw_hw_steam_mode_take',
+             # the game memory limit, raised when the mini-app pool switch is turned on (native/wine_hardware.c), weak
+             'pw_hw_dmem_budget',
              # PS4 Home-screen tiles (native/home_link_manager.c in OrbisDesk's ELF, docs/HOME_TILES.md), weak
              'pw_home_link_available','pw_home_link_lookup','pw_home_link_create','pw_home_link_remove','pw_home_link_create_icon'}
 sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
