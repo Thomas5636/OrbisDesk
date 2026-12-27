@@ -23,7 +23,6 @@ constexpr char kTitleLaunchDir[] = ORBIS_DIR "/process-p014";
 extern "C" int pw_hw_bigpicture_boot(void) __attribute__((weak));
 extern "C" const char* pw_hw_restart_mode(const char* mode) __attribute__((weak));
 extern "C" void pw_hw_close_title(void) __attribute__((weak));
-extern "C" void pw_hw_dmem_budget(const char* who) __attribute__((weak));  // native/wine_hardware.c
 extern "C" int pw_hw_open_programs(void) __attribute__((weak));
 extern "C" const char* pw_hw_app_version(void) __attribute__((weak));
 extern "C" int pw_hw_dev_build(void) __attribute__((weak));
@@ -546,8 +545,7 @@ bool MiniPoolOn() {
 bool SaveMiniPool(bool on) {
   const bool ok = on ? WriteText(kMiniPoolFile, "on\n", 0644) : (unlink(kMiniPoolFile) == 0 || errno == ENOENT);
   note("PWSTEAM minipool set=%d saved=%d errno=%d", on, ok, ok ? 0 : errno);
-  // the borrowed memory also needs the kernel's game limit raised (native/hw_dmem_budget.h); nothing puts it back
-  if (on && ok && pw_hw_dmem_budget) pw_hw_dmem_budget("switch");
+  // the kernel's game limit it also needs is raised at the next start in Root mode (native/hw_dmem_budget.h)
   return ok;
 }
 

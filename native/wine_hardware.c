@@ -193,30 +193,21 @@ static void *usb_watch(void *unused)
     }
     return NULL;
 }
-/* native/hw_dmem_budget.h: with the "Extra 700 MB of RAM patch" on, the kernel's game memory limit is raised at
- * each jailbreak and when the switch is turned on (native/steam/steam_bigpicture_state.inc.cpp). Root mode only. */
+/* native/hw_dmem_budget.h: with the "Extra 700 MB of RAM patch" on, the kernel's game memory limit is raised at each
+ * jailbreak (Root mode only), while the process is still uid 0. pw_minipool_raised lets the memory figures count the
+ * pool (platform/ps4/pw_wine_memory.c). */
 extern int sysctl(const int *,unsigned int,void *,size_t *,const void *,size_t);
-static int budget_geteuid(void) {return (int)geteuid();}
-static int budget_seteuid(int uid)
-{
-    long ret;unsigned char failed;
-    __asm__ volatile("syscall\n\tsetc %1":"=a"(ret),"=q"(failed):"a"(183L),"D"((long)uid)  /* seteuid */
-                     :"rcx","rdx","r8","r9","r10","r11","memory","cc");
-    return failed?(int)ret:0;
-}
+extern volatile int pw_minipool_raised;
 static int budget_errno(void) {return errno;}
-void pw_hw_dmem_budget(const char *who);
-void pw_hw_dmem_budget(const char *who)
+static void raise_dmem_budget(void)
 {
-    static const struct hw_dmem_ops ops={sysctl,budget_geteuid,budget_seteuid,budget_errno};
-    static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+    static const struct hw_dmem_ops ops={sysctl,budget_errno};
     struct stat st;char outcome[128],message[224];
-    if(!jailbroken||stat("/data/orbisdesk/minipool.on",&st)) return;
-    pthread_mutex_lock(&lock);
-    hw_dmem_budget_raise(&ops,sceKernelIsAuthenticNeo(),(uint64_t)sceKernelGetDirectMemorySize(),outcome,sizeof(outcome));
-    pthread_mutex_unlock(&lock);
-    int n=snprintf(message,sizeof(message),HW_BUILD " PWDMEM budget who=%s %s\n",who,outcome);
-    if(n>0&&n<(int)sizeof(message)&&log_fd>=0){__real_write(log_fd,message,(size_t)n);fsync(log_fd);}
+    if(stat("/data/orbisdesk/minipool.on",&st)) return;
+    pw_minipool_raised=hw_dmem_budget_raise(&ops,sceKernelIsAuthenticNeo(),(uint64_t)sceKernelGetDirectMemorySize(),
+                                            outcome,sizeof(outcome));
+    int n=snprintf(message,sizeof(message),HW_BUILD " PWDMEM budget who=jailbreak %s\n",outcome);
+    if(n>0&&n<(int)sizeof(message)) jailbreak_line(message,n);
 }
 static void pw_hw_unjailbreak(const char *who);
 static void pw_hw_jailbreak(void)
@@ -235,6 +226,7 @@ static void pw_hw_jailbreak(void)
                    rc,error,getuid(),usb,usb_errno);
     jailbreak_line(message,n);
     if(!jailbroken) return;
+    raise_dmem_budget();  /* here the process is still uid 0 */
     /* W228 (W227: "wineserver: lstat .../.wineserver/server-...: Permission denied"): GoldHEN's uid 0
      * does not override file permissions on the console, and Wine's own directories are 0700 of the
      * app's user. Back to that user (the backup's uid); the root directory and prison stay. */
@@ -247,7 +239,6 @@ static void pw_hw_jailbreak(void)
                own,id_rc,id_errno,getuid(),geteuid(),lookup_errno);
     jailbreak_line(message,n);
     if(id_rc) {pw_hw_unjailbreak("identity");return;}  /* Wine would stop at its server directory: start as Normal */
-    pw_hw_dmem_budget("jailbreak");
     pthread_t watcher;int watch_rc=pthread_create(&watcher,NULL,usb_watch,NULL);
     if(!watch_rc) pthread_detach(watcher);
     n=snprintf(message,sizeof(message),HW_BUILD " PWJB usb_watch rc=%d\n",watch_rc);

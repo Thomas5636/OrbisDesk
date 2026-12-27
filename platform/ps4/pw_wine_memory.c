@@ -25,10 +25,12 @@
  * buffers may borrow /dev/dmem0 (768 MB, tools/vk-h0/patch-crema-minipool.py), which the kernel keeps
  * apart from the title's direct memory, so without this the borrowed memory showed nowhere (MangoHud's
  * RAM figure is this one): the total stayed the same and "used" even went down, because a buffer in
- * dmem0 leaves game-pool memory free. While the switch file exists the pool's 768 MB are added to the
- * total and its free bytes to the available figure, so what is borrowed counts as used. The free bytes
+ * dmem0 leaves game-pool memory free. Once the kernel's limit was raised at this start (native/hw_dmem_budget.h) and
+ * while the switch file exists, 640 MB are added to the total (the app's 5248 MB budget less the 4608 MB pool: the
+ * rest of dmem0's 768 MB cannot be used) and dmem0's free bytes, at most 640 MB, to the available figure. Without the
+ * raise (Normal mode, a PS4 Pro, a refused write) borrowing adds nothing, so nothing is added here. The free bytes
  * are the sum of dmem0's free runs (the kernel's largest-free-run query, asked again on each side of the
- * run it returns); on a query failure the pool is left out. */
+ * run it returns), kept for 250 ms because some games ask every frame; on a query failure the pool is left out. */
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -46,6 +48,11 @@ int pw_wine_memory_info( unsigned long long *total, unsigned long long *availabl
 
 #define PW_MINIPOOL_SWITCH "/data/orbisdesk/minipool.on"
 #define PW_MINIPOOL_BYTES (768ull << 20)
+#define PW_MINIPOOL_USABLE (640ull << 20)
+
+extern uint64_t sceKernelGetProcessTime(void);  /* microseconds */
+
+volatile int pw_minipool_raised;  /* set by native/wine_hardware.c when the kernel took the higher limit */
 
 /* a raw FreeBSD system call: the result, or -errno (as Crema's ps4_mp_sys) */
 static long pw_mp_sys( long n, long a1, long a2, long a3 )
@@ -89,7 +96,7 @@ static long long pw_minipool_free_in( long fd, unsigned long long start, unsigne
 }
 
 /* dmem0's free bytes while the switch is on, else -1 (the pool is then not counted) */
-static long long pw_minipool_free( void )
+static long long pw_minipool_walk( void )
 {
     static long fd = -1;
     static int logged;
@@ -105,6 +112,25 @@ static long long pw_minipool_free( void )
         fprintf( stderr, "PWMEM minipool counted: pool=%llu free=%lld queries=%u none=%ld\n", PW_MINIPOOL_BYTES,
                  free_bytes, queries, none );
     return free_bytes >= 0 && (unsigned long long)free_bytes <= PW_MINIPOOL_BYTES ? free_bytes : -1;
+}
+
+/* pw_minipool_walk's answer, at most 250 ms old: one thread walks, the others use the last figure meanwhile */
+static long long pw_minipool_free( void )
+{
+    static long long last = -2;  /* -2: never walked */
+    static uint64_t walked;
+    const uint64_t now = sceKernelGetProcessTime();
+    uint64_t before = __atomic_load_n( &walked, __ATOMIC_RELAXED );
+    long long free_bytes = __atomic_load_n( &last, __ATOMIC_ACQUIRE );
+    if (!pw_minipool_raised) return -1;
+    if (free_bytes != -2 && (now - before < 250000 ||
+        !__atomic_compare_exchange_n( &walked, &before, now, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED )))
+        return free_bytes;
+    free_bytes = pw_minipool_walk();
+    if (free_bytes > (long long)PW_MINIPOOL_USABLE) free_bytes = PW_MINIPOOL_USABLE;
+    __atomic_store_n( &walked, now, __ATOMIC_RELAXED );
+    __atomic_store_n( &last, free_bytes, __ATOMIC_RELEASE );
+    return free_bytes;
 }
 
 /* SceKernelDirectMemoryQueryInfo */
@@ -199,7 +225,7 @@ int pw_wine_memory_info( unsigned long long *total, unsigned long long *availabl
         const long long mini_free = pw_minipool_free();
         if (mini_free >= 0)
         {
-            *total += PW_MINIPOOL_BYTES;
+            *total += PW_MINIPOOL_USABLE;
             *available += (unsigned long long)mini_free;
         }
     }

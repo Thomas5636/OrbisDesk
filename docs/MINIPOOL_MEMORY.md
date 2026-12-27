@@ -7,7 +7,7 @@ An opt-in switch in Big Picture's settings, off by default, saved as `/data/orbi
 ## Two parts, both needed
 
 1. **Borrowing** ([patch-crema-minipool.py](../tools/vk-h0/patch-crema-minipool.py)): graphics use the mini-app pool (`/dev/dmem0`, 768 MB) first. Once the game's pool (`/dev/dmem1`, 4608 MB) has under 4096 MB free, which is soon after a game starts, GPU buffers of 1 MB or more come from the mini-app pool until it is full, then from the game's pool as before. A buffer the game's pool cannot fit is borrowed too. `reserve_mb=N` in the switch file changes the threshold.
-2. **The limit** ([hw_dmem_budget.h](../native/hw_dmem_budget.h)): the kernel counts both pools together and stops their total at about 4607 MB. Buffers can be borrowed without the next part, but they only take the place of game-pool memory. In Root mode, the title writes 5376 MB to `kern.dmem.game_budget_limit`, the sysctl libkernel's `sceKernelSetGameDirectMemoryLimit` writes. It does so at each start and when the switch is turned on. The run log has one `PWDMEM budget` line per attempt.
+2. **The limit** ([hw_dmem_budget.h](../native/hw_dmem_budget.h)): the kernel counts both pools together and stops their total at about 4607 MB. Buffers can be borrowed without the next part, but they only take the place of game-pool memory. In Root mode, the title writes 5376 MB to `kern.dmem.game_budget_limit`, the sysctl libkernel's `sceKernelSetGameDirectMemoryLimit` writes. It does so once at each start, while GoldHEN's jailbreak has the process at uid 0, so turning the switch on needs an OrbisDesk restart. The run log has one `PWDMEM budget` line per attempt.
 
 The app's whole direct memory budget, 5248 MB, is then the ceiling: about 640 MB more than before, not the full 768 MB.
 
@@ -28,13 +28,14 @@ In a later game run the budget read 5248 of 5248 MB. These runs wrote the value 
 - Only firmware 9.00 was tested.
 - **Turning the switch off does not lower the limit.** The sysctl cannot be read, and writing 4608 MB back was refused (`EINVAL`). Whether it lasts until the console restarts is not known, so restart the console after turning the switch off.
 - The memory belongs to the system's mini-apps. Close background apps and don't open one during a game.
-- Memory readouts show 768 MB more in total, although about 640 MB can be used. MangoHud's RAM figure left the pool out whenever part of it was already in use (`PWMEM minipool counted ... free=-1`). That is fixed but not yet run on a console.
+- Memory readouts show 640 MB more in total, and only when the limit was raised at this start. MangoHud's RAM figure left the pool out whenever part of it was already in use (`PWMEM minipool counted ... free=-1`). That is fixed but not yet run on a console.
+- Borrowed memory is released when a buffer is freed. Nothing is released at exit or after a crash: the kernel takes it back when the process ends. PEAK crashed with 571 MB borrowed, and the next start found the same free ranges as before.
 - A game that fills the new ceiling still runs out of memory.
 
 ## Console test
 
-1. Turn the switch on in Big Picture's settings. The run log should show `PWDMEM budget who=switch raised limit_mb=5376`.
-2. Restart OrbisDesk. It should show the same line with `who=jailbreak`.
+1. Turn the switch on in Big Picture's settings.
+2. Restart OrbisDesk in Root mode. The run log should show `PWDMEM budget who=jailbreak raised limit_mb=5376`.
 3. Play a game that used to run out of memory. `radv/ps4: minipool:` lines report what is borrowed.
 4. Turn the switch off, restart the console, and check that no `PWDMEM` line appears.
 

@@ -7,8 +7,9 @@
  * kern.dmem.game_budget_limit; after writing 4608 + 768 MB there, a game reached the app's whole budget, 5248 MB.
  *
  * The sysctl is write-only (a read answers EINVAL). Writing 4608 MB back was refused too, so nothing here restores it.
- * Writing needs root: the title is jailbroken (Root mode) but runs as the app's user (W228), so the effective user is
- * 0 for the two sysctl calls only. The system calls are passed in, so a host test can run this. */
+ * Writing needs root. It is done once per start, right after GoldHEN's jailbreak leaves the title at uid 0 and before
+ * pw_hw_jailbreak goes back to the app's user (W228), so nothing here changes the user. The calls are passed in, so a
+ * host test can run this. */
 #ifndef HW_DMEM_BUDGET_H
 #define HW_DMEM_BUDGET_H
 #include <stddef.h>
@@ -22,8 +23,6 @@
 struct hw_dmem_ops
 {
     int (*sysctl)(const int *,unsigned int,void *,size_t *,const void *,size_t);
-    int (*geteuid)(void);
-    int (*seteuid)(int);  /* 0, or an errno */
     int (*error)(void);   /* errno of a failed sysctl */
 };
 
@@ -38,11 +37,6 @@ static int hw_dmem_budget_raise(const struct hw_dmem_ops *ops,int model,uint64_t
         snprintf(line,size,"skipped: untested console neo=%d dmem=%llu",model,(unsigned long long)dmem);
         return 0;
     }
-    const int user=ops->geteuid();
-    if(user) {
-        const int error=ops->seteuid(0);
-        if(error) {snprintf(line,size,"not raised: seteuid(0) errno=%d",error);return 0;}
-    }
     int failed=ops->sysctl(name2oid,2,oid,&bytes,name,strlen(name));
     const char *step="name";
     if(!failed) {
@@ -50,9 +44,8 @@ static int hw_dmem_budget_raise(const struct hw_dmem_ops *ops,int model,uint64_t
         failed=ops->sysctl(oid,(unsigned)(bytes/sizeof(oid[0])),NULL,NULL,&limit,sizeof(limit));
     }
     const int error=failed?ops->error():0;
-    const int back=user?ops->seteuid(user):0;
-    snprintf(line,size,"%s limit_mb=%llu step=%s errno=%d euid_back=%d",failed?"not raised":"raised",
-             (unsigned long long)(limit>>20),step,error,back);
+    snprintf(line,size,"%s limit_mb=%llu step=%s errno=%d",failed?"not raised":"raised",
+             (unsigned long long)(limit>>20),step,error);
     return !failed;
 }
 #endif

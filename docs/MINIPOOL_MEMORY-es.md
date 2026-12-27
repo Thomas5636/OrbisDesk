@@ -7,7 +7,7 @@ Un interruptor opcional en los ajustes de Big Picture, desactivado por defecto, 
 ## Dos partes, ambas necesarias
 
 1. **El préstamo** ([patch-crema-minipool.py](../tools/vk-h0/patch-crema-minipool.py)): los gráficos usan primero el pool de mini-apps (`/dev/dmem0`, 768 MB). En cuanto al pool del juego (`/dev/dmem1`, 4608 MB) le quedan menos de 4096 MB libres, poco después de arrancar un juego, los búferes de GPU de 1 MB o más salen del pool de mini-apps hasta que se llena, y después del pool del juego como antes. También se toma prestado un búfer que no cabe en el pool del juego. `reserve_mb=N` en el archivo del interruptor cambia el umbral.
-2. **El límite** ([hw_dmem_budget.h](../native/hw_dmem_budget.h)): el kernel cuenta los dos pools juntos y detiene su total en unos 4607 MB. Se pueden tomar búferes prestados sin la parte siguiente, pero solo ocupan el lugar de memoria del pool del juego. En modo Root, el título escribe 5376 MB en `kern.dmem.game_budget_limit`, el sysctl que escribe `sceKernelSetGameDirectMemoryLimit` de libkernel. Lo hace en cada arranque y al activar el interruptor. El registro de la ejecución tiene una línea `PWDMEM budget` por intento.
+2. **El límite** ([hw_dmem_budget.h](../native/hw_dmem_budget.h)): el kernel cuenta los dos pools juntos y detiene su total en unos 4607 MB. Se pueden tomar búferes prestados sin la parte siguiente, pero solo ocupan el lugar de memoria del pool del juego. En modo Root, el título escribe 5376 MB en `kern.dmem.game_budget_limit`, el sysctl que escribe `sceKernelSetGameDirectMemoryLimit` de libkernel. Lo hace una vez en cada arranque, mientras el jailbreak de GoldHEN tiene el proceso con uid 0, así que activar el interruptor requiere reiniciar OrbisDesk. El registro de la ejecución tiene una línea `PWDMEM budget` por intento.
 
 El techo pasa a ser todo el presupuesto de memoria directa de la aplicación, 5248 MB: unos 640 MB más que antes, no los 768 MB completos.
 
@@ -28,13 +28,14 @@ En una ejecución posterior del juego el presupuesto marcaba 5248 de 5248 MB. Es
 - Solo se probó el firmware 9.00.
 - **Desactivar el interruptor no baja el límite.** El sysctl no se puede leer, y volver a escribir 4608 MB fue rechazado (`EINVAL`). No se sabe si dura hasta que se reinicia la consola, así que reinicia la consola después de desactivar el interruptor.
 - La memoria pertenece a las mini-apps del sistema. Cierra las aplicaciones en segundo plano y no abras ninguna durante un juego.
-- Las lecturas de memoria muestran 768 MB más en total, aunque se pueden usar unos 640 MB. La cifra de RAM de MangoHud dejaba fuera el pool cuando parte de él ya estaba en uso (`PWMEM minipool counted ... free=-1`). Está corregido, pero todavía no se ha ejecutado en una consola.
+- Las lecturas de memoria muestran 640 MB más en total, y solo si el límite se subió en este arranque. La cifra de RAM de MangoHud dejaba fuera el pool cuando parte de él ya estaba en uso (`PWMEM minipool counted ... free=-1`). Está corregido, pero todavía no se ha ejecutado en una consola.
+- La memoria prestada se libera cuando se libera un búfer. Nada se libera al salir ni después de un fallo: el kernel la recupera cuando termina el proceso. PEAK falló con 571 MB prestados, y el siguiente arranque encontró los mismos tramos libres que antes.
 - Un juego que llene el nuevo techo se sigue quedando sin memoria.
 
 ## Prueba en consola
 
-1. Activa el interruptor en los ajustes de Big Picture. El registro debe mostrar `PWDMEM budget who=switch raised limit_mb=5376`.
-2. Reinicia OrbisDesk. Debe mostrar la misma línea con `who=jailbreak`.
+1. Activa el interruptor en los ajustes de Big Picture.
+2. Reinicia OrbisDesk en modo Root. El registro debe mostrar `PWDMEM budget who=jailbreak raised limit_mb=5376`.
 3. Juega a un juego que antes se quedaba sin memoria. Las líneas `radv/ps4: minipool:` indican cuánto se ha tomado prestado.
 4. Desactiva el interruptor, reinicia la consola y comprueba que no aparece ninguna línea `PWDMEM`.
 

@@ -3790,9 +3790,9 @@ void DrawTab(Shell& shell) {
                         "background app (Spotify, YouTube, the browser) before playing and don't open one during a game. "
                         "The memory goes back when the game closes. Restart the console if anything acts strange. "
                         "In Root mode on a base PS4 it also raises the kernel's game memory limit, without which "
-                        "nothing extra can be borrowed; restart the console after turning it off. "
-                        "Memory readouts (MangoHud) show 768 MB more in total, and the borrowed part as used.";
-          view.saved = "Applies from the next game start. Saved on the console as /data/orbisdesk/minipool.on.";
+                        "nothing extra is gained; restart the console after turning it off. "
+                        "Memory readouts (MangoHud) then show 640 MB more in total, and the borrowed part as used.";
+          view.saved = "Restart OrbisDesk to apply it. Saved on the console as /data/orbisdesk/minipool.on.";
           break;
         case 3:
           view.lead = shell.big_picture ? "OrbisDesk restarts into the Windows desktop." : "OrbisDesk restarts into Steam Big Picture.";
