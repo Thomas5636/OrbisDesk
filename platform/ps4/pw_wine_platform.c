@@ -106,8 +106,6 @@ void *pw_wine_anon_tryfixed(void *address,size_t bytes,int protection,int flags)
     }
     return address;
 }
-/* pw_wine_memory.c: what Wine borrowed from the mini-app pool; weak, the probe links without it */
-extern char *pw_wine_borrow_covers(const void *addr,char **next) __attribute__((weak));
 /* Wine commits reserved pages by changing their protection. A PROT_NONE
  * reservation has no memory on Orbis and the kernel ignores protection
  * changes on it, so the first accessible protection maps flexible memory over
@@ -115,18 +113,11 @@ extern char *pw_wine_borrow_covers(const void *addr,char **next) __attribute__((
 static int commit_reserved(uintptr_t start,uintptr_t end,int protection)
 {
     while(start<end) {
-        char *next=(char *)end;
-        if(pw_wine_borrow_covers) {
-            /* borrowed memory is there already, whatever the kernel's query says about it */
-            char *held=pw_wine_borrow_covers((void *)start,&next);
-            if(held) {start=(uintptr_t)held<end?(uintptr_t)held:end;continue;}
-        }
         OrbisKernelVirtualQueryInfo info;memset(&info,0,sizeof(info));
         if(sceKernelVirtualQuery((void *)start,0,&info,sizeof(info))) return 0;
         uintptr_t region_end=(uintptr_t)info.unk02;
         if(region_end<=start) return 0;
         uintptr_t stop=region_end<end?region_end:end;
-        if(stop>(uintptr_t)next) stop=(uintptr_t)next;
         /* W175: ntdll maps direct memory under large commits (tools/build-audio-ps4.py); never
          * map flexible memory over it, whatever the committed bit says. */
         if(!info.isCommitted && !info.isDirectMemory) {

@@ -342,10 +342,6 @@ extern size_t sceKernelGetDirectMemorySize( void );
  * low (pw_flexible_low), one record per run of 16 KiB pages. */
 static struct pw_direct { char *base; size_t size; long offset; } pw_directs[32768];
 static unsigned int pw_direct_count;
-/* platform/ps4/pw_wine_memory.c: borrowing from the mini-app pool when the game pool is used up */
-extern int pw_wine_borrow_map( char *addr, size_t size, int prot );
-extern void pw_wine_borrow_release( void *start, size_t size );
-extern char *pw_wine_borrow_covers( const void *addr, char **next );
 
 /* OrbisDesk (docs/SEAMONKEY_FLEXIBLE_MEMORY.md): SeaMonkey's heavy pages ran the title's flexible memory dry (W224/W225:
  * "commit_backing ... flexible map=0x80020016", then "map_view anon mmap error Invalid argument" and
@@ -500,7 +496,6 @@ static int pw_direct_map( char *addr, size_t size, int unix_prot )
         if (rc) sceKernelReleaseDirectMemory( offset, size );
         else memset( addr, 0, size );
     }
-    if (rc && !pw_wine_borrow_map( addr, size, unix_prot )) return 0;
     if (rc)
     {
         if (!pw_direct_quiet && logged++ < 32)
@@ -522,7 +517,6 @@ static void pw_direct_release( void *start, size_t size )
     char *lo = start, *hi = lo + size;
     unsigned int i = 0;
 
-    pw_wine_borrow_release( start, size );
     while (i < pw_direct_count)
     {
         struct pw_direct *d = &pw_directs[i];
@@ -653,7 +647,7 @@ static void pw_commit_backing( void *base, size_t size, int unix_prot )
                     region_direct = FALSE;
                 }
             }
-            if (open && (region_direct || pw_wine_borrow_covers( p, NULL ))) open = FALSE;
+            if (open && region_direct) open = FALSE;
             if (open && !run) run = p;
             if (!open && run)
             {
@@ -675,7 +669,6 @@ static void pw_commit_backing( void *base, size_t size, int unix_prot )
         int query, map, unmap = 0;
 
         if (get_host_page_vprot( page ) & VPROT_COMMITTED) continue;
-        if (pw_wine_borrow_covers( page, NULL )) continue;
         memset( &info, 0, sizeof(info) );
         query = sceKernelVirtualQuery( page, 0, &info, sizeof(info) );
         if (!query && (char *)info.start <= page && page < (char *)info.end)
