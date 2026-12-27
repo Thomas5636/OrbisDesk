@@ -37,3 +37,5 @@ En una ejecución posterior del juego el presupuesto marcaba 5248 de 5248 MB. Es
 2. Reinicia OrbisDesk. Debe mostrar la misma línea con `who=jailbreak`.
 3. Juega a un juego que antes se quedaba sin memoria. Las líneas `radv/ps4: minipool:` indican cuánto se ha tomado prestado.
 4. Desactiva el interruptor, reinicia la consola y comprueba que no aparece ninguna línea `PWDMEM`.
+
+Con el parche activado, la cifra de RAM en pantalla cuenta también la memoria prestada, así que puede pasar de 4,5 GB.

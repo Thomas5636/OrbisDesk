@@ -37,3 +37,5 @@ In a later game run the budget read 5248 of 5248 MB. These runs wrote the value 
 2. Restart OrbisDesk. It should show the same line with `who=jailbreak`.
 3. Play a game that used to run out of memory. `radv/ps4: minipool:` lines report what is borrowed.
 4. Turn the switch off, restart the console, and check that no `PWDMEM` line appears.
+
+With the patch on, the on-screen RAM figure counts the borrowed memory too, so it can read above 4.5 GB.

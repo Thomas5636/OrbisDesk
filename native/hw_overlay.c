@@ -1734,6 +1734,8 @@ static uint64_t nav_next_us;
 static char toast[48];
 static uint64_t toast_until_us,stats_next_us;
 /* the readout's measures, sampled once a second: -1 (or 0 for FPS) where the source has none */
+/* the graphics driver's count of memory borrowed from /dev/dmem0 (tools/vk-h0/patch-crema-minipool.py) */
+extern uint64_t pw_minipool_borrowed_bytes(void) __attribute__((weak));
 struct hud_values {int sampled,gpu_m,cpu_m,vk;long long ram_mib;unsigned fps_tenths,frame_us;};
 static struct hud_values hud_now;
 /* the intervals between output frames, measured in pw_hw_overlay_draw while the readout shows */
@@ -3391,11 +3393,13 @@ static void sample_stats(void)
     }
     /* RAM: the title's direct memory less its largest free range (the SDK declares the call with its
      * outputs as plain values, platform/ps4/pw_wine_memory.c); with free memory in pieces that is an
-     * upper bound of what is in use. VRAM has no measure of its own: the PS4's memory is one. */
+     * upper bound of what is in use. VRAM has no measure of its own: the PS4's memory is one.
+     * Plus what the Extra 700 MB patch has borrowed from the other pool, so the figure can pass 4.5 GB. */
     total=(off_t)sceKernelGetDirectMemorySize();
     if(total>0 && !((int32_t (*)(off_t,off_t,size_t,off_t *,size_t *))(uintptr_t)&sceKernelAvailableDirectMemorySize)(
            0,total,0,&found,&direct_free) && (off_t)direct_free<=total)
         v.ram_mib=(long long)((total-(off_t)direct_free)>>20);
+    if(v.ram_mib>=0 && pw_minipool_borrowed_bytes) v.ram_mib+=(long long)(pw_minipool_borrowed_bytes()>>20);
     /* FPS: the Vulkan program's presents when it presents, otherwise the output's frames */
     if(vk_fresh && vk_tenths) {v.vk=1;v.fps_tenths=vk_tenths;v.frame_us=(unsigned)(10000000ull/vk_tenths);}
     else if(frames_fresh && frames_tenths) {v.fps_tenths=frames_tenths;v.frame_us=avg_us;}

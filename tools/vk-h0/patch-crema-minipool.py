@@ -150,6 +150,17 @@ ps4_mp_write_ledger(void)
    rename(tmp, name);
 }
 
+/* what is borrowed from dmem0 now, for the on-screen RAM figure (native/hw_overlay.c, a weak reference) */
+uint64_t pw_minipool_borrowed_bytes(void);
+uint64_t
+pw_minipool_borrowed_bytes(void)
+{
+   pthread_mutex_lock(&ps4_mp_lock);
+   const uint64_t bytes = ps4_mp_bytes;
+   pthread_mutex_unlock(&ps4_mp_lock);
+   return bytes;
+}
+
 static void
 ps4_mp_note(off_t phys, uint64_t len, bool held)
 {
