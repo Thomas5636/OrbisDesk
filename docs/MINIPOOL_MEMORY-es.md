@@ -20,7 +20,7 @@ Medido con un plugin de diagnóstico dentro de un juego de Unity (Vulkan) en una
 | Límite sin escribir | 0 MB |
 | Límite escrito | 640 MB (el presupuesto marcaba 5247 de 5248 MB) |
 
-En una ejecución posterior del juego el presupuesto marcaba 5248 de 5248 MB. Estas ejecuciones escribieron el valor desde el proceso del juego con las mismas llamadas al sistema. El kernel ha aceptado después la escritura del propio OrbisDesk en la misma consola (`PWDMEM budget who=jailbreak raised limit_mb=5376 ... errno=0`, dos ejecuciones). **No está confirmado que esa escritura por sí sola suba el límite:** el plugin pudo haberlo subido antes en la misma sesión de la consola, así que falta una ejecución tras reiniciar y con la subida del plugin desactivada.
+En una ejecución posterior del juego el presupuesto marcaba 5248 de 5248 MB. Estas ejecuciones escribieron el valor desde el proceso del juego con las mismas llamadas al sistema. La escritura del propio OrbisDesk se ha confirmado después en la misma consola: tras reiniciar, y con la subida del plugin desactivada en todas las ejecuciones, PEAK (3527290) marcó 5087 de 5248 MB al cargar un nivel. Son 480 MB por encima del tope anterior, y nada más había escrito el límite en esa sesión de la consola.
 
 ## Límites y riesgos
 

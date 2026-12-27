@@ -20,7 +20,7 @@ Measured with a diagnostic plugin inside a Unity game (Vulkan) on a base PS4, fi
 | Limit not written | 0 MB |
 | Limit written | 640 MB (budget read 5247 of 5248 MB) |
 
-In a later game run the budget read 5248 of 5248 MB. These runs wrote the value from the game's process with the same system calls. The kernel has since accepted OrbisDesk's own write on the same console (`PWDMEM budget who=jailbreak raised limit_mb=5376 ... errno=0`, two runs). **It is not confirmed that this write alone lifts the limit:** the plugin may have raised it earlier in the same console session, so this still needs a run after a restart with the plugin's own raise off.
+In a later game run the budget read 5248 of 5248 MB. These runs wrote the value from the game's process with the same system calls. OrbisDesk's own write has since been confirmed on the same console: after a restart, with the plugin's raise off in every run, PEAK (3527290) read 5087 of 5248 MB while loading a level. That is 480 MB past the old stop, and nothing else had written the limit in that console session.
 
 ## Limits and risks
 
