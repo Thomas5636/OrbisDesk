@@ -28,7 +28,7 @@ In a later game run the budget read 5248 of 5248 MB. These runs wrote the value 
 - Only firmware 9.00 was tested.
 - **Turning the switch off does not lower the limit.** The sysctl cannot be read, and writing 4608 MB back was refused (`EINVAL`). Whether it lasts until the console restarts is not known, so restart the console after turning the switch off.
 - The memory belongs to the system's mini-apps. Close background apps and don't open one during a game.
-- Memory readouts show 768 MB more in total, although about 640 MB can be used. Known bug: when part of the mini-app pool is already in use, counting its free memory fails (`PWMEM minipool counted ... free=-1`) and MangoHud's RAM figure leaves the pool out.
+- Memory readouts show 768 MB more in total, although about 640 MB can be used. MangoHud's RAM figure left the pool out whenever part of it was already in use (`PWMEM minipool counted ... free=-1`). That is fixed but not yet run on a console.
 - A game that fills the new ceiling still runs out of memory.
 
 ## Console test

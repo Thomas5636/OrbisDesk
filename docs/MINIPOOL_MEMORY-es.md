@@ -28,7 +28,7 @@ En una ejecución posterior del juego el presupuesto marcaba 5248 de 5248 MB. Es
 - Solo se probó el firmware 9.00.
 - **Desactivar el interruptor no baja el límite.** El sysctl no se puede leer, y volver a escribir 4608 MB fue rechazado (`EINVAL`). No se sabe si dura hasta que se reinicia la consola, así que reinicia la consola después de desactivar el interruptor.
 - La memoria pertenece a las mini-apps del sistema. Cierra las aplicaciones en segundo plano y no abras ninguna durante un juego.
-- Las lecturas de memoria muestran 768 MB más en total, aunque se pueden usar unos 640 MB. Fallo conocido: cuando parte del pool de mini-apps ya está en uso, el recuento de su memoria libre falla (`PWMEM minipool counted ... free=-1`) y la cifra de RAM de MangoHud deja fuera el pool.
+- Las lecturas de memoria muestran 768 MB más en total, aunque se pueden usar unos 640 MB. La cifra de RAM de MangoHud dejaba fuera el pool cuando parte de él ya estaba en uso (`PWMEM minipool counted ... free=-1`). Está corregido, pero todavía no se ha ejecutado en una consola.
 - Un juego que llene el nuevo techo se sigue quedando sin memoria.
 
 ## Prueba en consola

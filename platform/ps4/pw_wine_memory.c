@@ -60,19 +60,32 @@ static long pw_mp_sys( long n, long a1, long a2, long a3 )
 }
 
 /* free bytes of dmem0 in [start, end): the largest free run there plus, recursively, the free runs on
- * either side of it; -1 on a failed query or too many runs */
-static long long pw_minipool_free_in( long fd, unsigned long long start, unsigned long long end, unsigned *queries )
+ * either side of it. Ranges under 1 MB are skipped, so the sum can be a little low. The kernel gives an
+ * error, or a run outside the range, for a part with nothing free: that part counts as 0 (the first such
+ * answer is kept in *none, for the log). For the whole pool only ENOMEM and EAGAIN mean full; any other
+ * failure there is -1. */
+static long long pw_minipool_free_in( long fd, unsigned long long start, unsigned long long end, unsigned *queries,
+                                      long *none )
 {
     unsigned long long q[4] = { start, end, 0x4000, 0 };
-    long long left, right;
-    if (start >= end) return 0;
-    if (++*queries > 4096) return -1;
-    if (pw_mp_sys( 54, fd, (long)0xc0208016ul, (long)q ) < 0) return -1;  /* ioctl: largest free run */
+    const int whole = !*queries;
+    long ret;
+    if (end - start < (1ull << 20)) return 0;
+    ++*queries;
+    ret = pw_mp_sys( 54, fd, (long)0xc0208016ul, (long)q );  /* ioctl: largest free run */
+    if (ret < 0)
+    {
+        if (!*none) *none = ret;
+        return whole && ret != -12 && ret != -35 ? -1 : 0;
+    }
     if (!q[3]) return 0;
-    if (q[0] < start || q[0] + q[3] > end) return -1;
-    left = pw_minipool_free_in( fd, start, q[0], queries );
-    right = left < 0 ? -1 : pw_minipool_free_in( fd, q[0] + q[3], end, queries );
-    return right < 0 ? -1 : left + right + (long long)q[3];
+    if (q[0] < start || q[0] >= end || q[3] > end - q[0])
+    {
+        if (!*none) *none = 1;
+        return whole ? -1 : 0;
+    }
+    return (long long)q[3] + pw_minipool_free_in( fd, start, q[0], queries, none )
+           + pw_minipool_free_in( fd, q[0] + q[3], end, queries, none );
 }
 
 /* dmem0's free bytes while the switch is on, else -1 (the pool is then not counted) */
@@ -81,15 +94,16 @@ static long long pw_minipool_free( void )
     static long fd = -1;
     static int logged;
     unsigned queries = 0;
+    long none = 0;
     long long free_bytes;
     struct stat st;
     if (stat( PW_MINIPOOL_SWITCH, &st )) return -1;
     if (fd < 0) fd = pw_mp_sys( 5, (long)"/dev/dmem0", 2 /* O_RDWR */, 0 );
     if (fd < 0) return -1;
-    free_bytes = pw_minipool_free_in( fd, 0, PW_MINIPOOL_BYTES, &queries );
+    free_bytes = pw_minipool_free_in( fd, 0, PW_MINIPOOL_BYTES, &queries, &none );
     if (logged++ < 4)
-        fprintf( stderr, "PWMEM minipool counted: pool=%llu free=%lld queries=%u\n", PW_MINIPOOL_BYTES,
-                 free_bytes, queries );
+        fprintf( stderr, "PWMEM minipool counted: pool=%llu free=%lld queries=%u none=%ld\n", PW_MINIPOOL_BYTES,
+                 free_bytes, queries, none );
     return free_bytes >= 0 && (unsigned long long)free_bytes <= PW_MINIPOOL_BYTES ? free_bytes : -1;
 }
 
