@@ -234,6 +234,7 @@ Regenerate both languages: `python3 tools/build-doc-index.py`.
 - [FILE_PARKING.md](FILE_PARKING.md) — File parking: games with many open files
 - [FPS_LIMIT.md](FPS_LIMIT.md) — FPS limit (per program)
 - [FRAME_GENERATION.md](FRAME_GENERATION.md) — Frame generation (experimental)
+- [MINIPOOL_MEMORY.md](MINIPOOL_MEMORY.md) — Extra 700 MB of RAM patch (experimental)
 - [GUEST_COMPATIBILITY.md](GUEST_COMPATIBILITY.md) — Guest launch compatibility: 04.59 candidate
 - [HOLLOW_KNIGHT_MEDIA-AND-CLOUD-2026-12-12.md](HOLLOW_KNIGHT_MEDIA-AND-CLOUD-2026-12-12.md) — Hollow Knight media and Cloud saves — 2026-12-12
 - [HOME_TILES.md](HOME_TILES.md) — PS4 Home-screen tiles for games

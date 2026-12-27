@@ -234,6 +234,7 @@ Regenerar ambos idiomas: `python3 tools/build-doc-index.py`.
 - [FILE_PARKING-es.md](FILE_PARKING-es.md) — Aparcar archivos: juegos con muchos archivos abiertos
 - [FPS_LIMIT-es.md](FPS_LIMIT-es.md) — Límite de FPS (por programa)
 - [FRAME_GENERATION-es.md](FRAME_GENERATION-es.md) — Generación de fotogramas (experimental)
+- [MINIPOOL_MEMORY-es.md](MINIPOOL_MEMORY-es.md) — Parche de 700 MB de RAM extra (experimental)
 - [GUEST_COMPATIBILITY-es.md](GUEST_COMPATIBILITY-es.md) — Compatibilidad al iniciar guests: candidata 04.59
 - [HOLLOW_KNIGHT_MEDIA-AND-CLOUD-2026-12-12-es.md](HOLLOW_KNIGHT_MEDIA-AND-CLOUD-2026-12-12-es.md) — Hollow Knight: vídeo y guardados en la nube — 2026-12-12
 - [HOME_TILES-es.md](HOME_TILES-es.md) — Íconos de juegos en la pantalla de inicio de la PS4

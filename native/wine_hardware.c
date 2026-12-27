@@ -25,6 +25,7 @@
 #include <orbis/Pad.h>
 #include <time.h>
 #include "hw_text.h"
+#include "hw_dmem_budget.h"
 #include "pw_brand.h"
 #include "pw_wine_fs.h"
 #include "pw_wine_platform.h"
@@ -192,6 +193,31 @@ static void *usb_watch(void *unused)
     }
     return NULL;
 }
+/* native/hw_dmem_budget.h: with the "Extra 700 MB of RAM patch" on, the kernel's game memory limit is raised at
+ * each jailbreak and when the switch is turned on (native/steam/steam_bigpicture_state.inc.cpp). Root mode only. */
+extern int sysctl(const int *,unsigned int,void *,size_t *,const void *,size_t);
+static int budget_geteuid(void) {return (int)geteuid();}
+static int budget_seteuid(int uid)
+{
+    long ret;unsigned char failed;
+    __asm__ volatile("syscall\n\tsetc %1":"=a"(ret),"=q"(failed):"a"(183L),"D"((long)uid)  /* seteuid */
+                     :"rcx","rdx","r8","r9","r10","r11","memory","cc");
+    return failed?(int)ret:0;
+}
+static int budget_errno(void) {return errno;}
+void pw_hw_dmem_budget(const char *who);
+void pw_hw_dmem_budget(const char *who)
+{
+    static const struct hw_dmem_ops ops={sysctl,budget_geteuid,budget_seteuid,budget_errno};
+    static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+    struct stat st;char outcome[128],message[224];
+    if(!jailbroken||stat("/data/orbisdesk/minipool.on",&st)) return;
+    pthread_mutex_lock(&lock);
+    hw_dmem_budget_raise(&ops,sceKernelIsAuthenticNeo(),(uint64_t)sceKernelGetDirectMemorySize(),outcome,sizeof(outcome));
+    pthread_mutex_unlock(&lock);
+    int n=snprintf(message,sizeof(message),HW_BUILD " PWDMEM budget who=%s %s\n",who,outcome);
+    if(n>0&&n<(int)sizeof(message)&&log_fd>=0){__real_write(log_fd,message,(size_t)n);fsync(log_fd);}
+}
 static void pw_hw_unjailbreak(const char *who);
 static void pw_hw_jailbreak(void)
 {
@@ -221,6 +247,7 @@ static void pw_hw_jailbreak(void)
                own,id_rc,id_errno,getuid(),geteuid(),lookup_errno);
     jailbreak_line(message,n);
     if(id_rc) {pw_hw_unjailbreak("identity");return;}  /* Wine would stop at its server directory: start as Normal */
+    pw_hw_dmem_budget("jailbreak");
     pthread_t watcher;int watch_rc=pthread_create(&watcher,NULL,usb_watch,NULL);
     if(!watch_rc) pthread_detach(watcher);
     n=snprintf(message,sizeof(message),HW_BUILD " PWJB usb_watch rc=%d\n",watch_rc);

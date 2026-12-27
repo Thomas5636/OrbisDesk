@@ -1,0 +1,39 @@
+# Extra 700 MB of RAM patch (experimental)
+
+[English](MINIPOOL_MEMORY.md) | [Español](MINIPOOL_MEMORY-es.md)
+
+An opt-in switch in Big Picture's settings, off by default, saved as `/data/orbisdesk/minipool.on`. It lets a game use memory the PS4 keeps for its mini-apps.
+
+## Two parts, both needed
+
+1. **Borrowing** ([patch-crema-minipool.py](../tools/vk-h0/patch-crema-minipool.py)): when the game's pool (`/dev/dmem1`, 4608 MB) has under 512 MB free, or cannot fit a buffer, GPU buffers come from the mini-app pool (`/dev/dmem0`, 768 MB).
+2. **The limit** ([hw_dmem_budget.h](../native/hw_dmem_budget.h)): the kernel counts both pools together and stops their total at about 4607 MB. Buffers can be borrowed without the next part, but they only take the place of game-pool memory. In Root mode, the title writes 5376 MB to `kern.dmem.game_budget_limit`, the sysctl libkernel's `sceKernelSetGameDirectMemoryLimit` writes. It does so at each start and when the switch is turned on. The run log has one `PWDMEM budget` line per attempt.
+
+The app's whole direct memory budget, 5248 MB, is then the ceiling: about 640 MB more than before, not the full 768 MB.
+
+## Evidence
+
+Measured with a diagnostic plugin inside a Unity game (Vulkan) on a base PS4, firmware 9.00, GoldHEN 2.4b18.3:
+
+| Run | Extra memory obtained from `/dev/dmem0` at about 4607 MB |
+| --- | --- |
+| Limit not written | 0 MB |
+| Limit written | 640 MB (budget read 5247 of 5248 MB) |
+
+In a later game run the budget read 5248 of 5248 MB. These runs wrote the value from the game's process with the same system calls; **the form in this change, written by OrbisDesk itself, has not been run on a console yet.**
+
+## Limits and risks
+
+- Only a base PS4 that reports 4608 MB is written to. A PS4 Pro is left alone (`skipped` in the log): nothing was tested there.
+- Only firmware 9.00 was tested.
+- **Turning the switch off does not lower the limit.** The sysctl cannot be read, and writing 4608 MB back was refused (`EINVAL`). Whether it lasts until the console restarts is not known, so restart the console after turning the switch off.
+- The memory belongs to the system's mini-apps. Close background apps and don't open one during a game.
+- Memory readouts show 768 MB more in total, although about 640 MB can be used.
+- A game that fills the new ceiling still runs out of memory.
+
+## Console test
+
+1. Turn the switch on in Big Picture's settings. The run log should show `PWDMEM budget who=switch raised limit_mb=5376`.
+2. Restart OrbisDesk. It should show the same line with `who=jailbreak`.
+3. Play a game that used to run out of memory. `radv/ps4: minipool:` lines report what is borrowed.
+4. Turn the switch off, restart the console, and check that no `PWDMEM` line appears.

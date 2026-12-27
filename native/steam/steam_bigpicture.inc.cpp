@@ -3790,6 +3790,8 @@ void DrawTab(Shell& shell) {
           view.detail = "Experimental and barely tested: it can crash or break the PS4 in unexpected ways. Close every "
                         "background app (Spotify, YouTube, the browser) before playing and don't open one during a game. "
                         "The memory goes back when the game closes. Restart the console if anything acts strange. "
+                        "In Root mode on a base PS4 it also raises the kernel's game memory limit, without which "
+                        "nothing extra can be borrowed; restart the console after turning it off. "
                         "Memory readouts (MangoHud) show 768 MB more in total, and the borrowed part as used.";
           view.saved = "Applies from the next game start. Saved on the console as /data/orbisdesk/minipool.on.";
           break;
@@ -4085,8 +4087,9 @@ ShellExit TabButton(Shell& shell, unsigned button) {
                            "The PS4 keeps 768 MB for its media apps (Spotify, YouTube, the browser). This patch "
                            "hijacks it: when a game gets low on memory, its graphics borrow from there, leaving its last "
                            "512 MB for everything else. Close every background app first and don't open one during a "
-                           "game. It has barely been tested and can crash or break the PS4 in unexpected ways; restart "
-                           "the console if anything acts strange. The memory goes back when the game closes. (No, it "
+                           "game. As root it also raises the kernel's game memory limit (base PS4 only), which stays "
+                           "raised after turning this off: restart the console then. It has barely been tested and can "
+                           "crash or break the PS4. The borrowed memory goes back when the game closes. (No, it "
                            "doesn't actually download RAM.)",
                            "TURN ON", "CANCEL", true, 1)) {
           if (!SaveMiniPool(true)) StorageMessage("EXTRA 700 MB OF RAM PATCH\nTHE SETTING COULD NOT BE SAVED.");
