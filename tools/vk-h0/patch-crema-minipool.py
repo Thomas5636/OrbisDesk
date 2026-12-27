@@ -249,12 +249,12 @@ ps4_mp_recover(void)
    while ((e = readdir(d))) {
       char *end = NULL;
       const long pid = strtol(e->d_name, &end, 10);
-      if (pid <= 0 || pid == self || !end || strcmp(end, ".txt"))
+      if (pid <= 0 || pid == self || !end || (strcmp(end, ".txt") && strcmp(end, ".wine.txt")))
          continue;
       if (ps4_mp_sys(37, pid, 0, 0, 0, 0, 0) != -ESRCH) /* kill(pid, 0) */
          continue; /* still running (or not ours to judge) */
       char name[96];
-      snprintf(name, sizeof(name), PS4_MP_LEDGER_DIR "/%ld.txt", pid);
+      snprintf(name, sizeof(name), PS4_MP_LEDGER_DIR "/%ld%.16s", pid, end); /* ".txt" or Wine's ".wine.txt" */
       FILE *f = fopen(name, "r");
       if (!f)
          continue;
