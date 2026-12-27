@@ -234,13 +234,13 @@ Regenerar ambos idiomas: `python3 tools/build-doc-index.py`.
 - [FILE_PARKING-es.md](FILE_PARKING-es.md) — Aparcar archivos: juegos con muchos archivos abiertos
 - [FPS_LIMIT-es.md](FPS_LIMIT-es.md) — Límite de FPS (por programa)
 - [FRAME_GENERATION-es.md](FRAME_GENERATION-es.md) — Generación de fotogramas (experimental)
-- [MINIPOOL_MEMORY-es.md](MINIPOOL_MEMORY-es.md) — Parche de 700 MB de RAM extra (experimental)
 - [GUEST_COMPATIBILITY-es.md](GUEST_COMPATIBILITY-es.md) — Compatibilidad al iniciar guests: candidata 04.59
 - [HOLLOW_KNIGHT_MEDIA-AND-CLOUD-2026-12-12-es.md](HOLLOW_KNIGHT_MEDIA-AND-CLOUD-2026-12-12-es.md) — Hollow Knight: vídeo y guardados en la nube — 2026-12-12
 - [HOME_TILES-es.md](HOME_TILES-es.md) — Íconos de juegos en la pantalla de inicio de la PS4
 - [INPROC_SYNC-es.md](INPROC_SYNC-es.md) — Sincronización dentro del proceso (eventos, semáforos y mutex sin el wineserver)
 - [MANAGE_INSTALLATION-es.md](MANAGE_INSTALLATION-es.md) — Administrar la instalación
 - [MANGOJUICE-es.md](MANGOJUICE-es.md) — MangoJuice: el programa de ajustes de MangoHud
+- [MINIPOOL_MEMORY-es.md](MINIPOOL_MEMORY-es.md) — Parche de 700 MB de RAM extra (experimental)
 - [OBLIVION_MP3-es.md](OBLIVION_MP3-es.md) — Música MP3 de Oblivion sin GStreamer
 - [OVERLAY_MENU-es.md](OVERLAY_MENU-es.md) — El menú del overlay con L3+R3 (04.31)
 - [PARALLEL_EXPERIMENTS-es.md](PARALLEL_EXPERIMENTS-es.md) — Experimentos optativos de paralelismo en Wine y D3D9
