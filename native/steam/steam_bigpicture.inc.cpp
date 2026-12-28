@@ -3705,7 +3705,7 @@ void DrawTab(Shell& shell) {
         for (const auto& drive : shell.drives)
           if (drive.id == id) location = Upper(DriveShort(drive));
       }
-      std::vector<int> kinds;  // 0 startup, 1 location, 2 language, 3 switch, 4 account, 5 non-Steam, 6 shortcuts, 7 Steam Online, 10 release updates, 14 update channel, 11 download connections, 12 Epic account, 13 GOG account, 15 Rockstar account (8 and 9: #171)
+      std::vector<int> kinds;  // 0 startup, 1 location, 2 language, 3 switch, 4 account, 5 non-Steam, 6 shortcuts, 7 Steam Online, 10 release updates, 14 update channel, 11 download connections, 12 Epic account, 13 GOG account, 15 Rockstar account, 16 mini-app pool (8 and 9: #171)
       if (InOrbisDesk()) {
         view.rows.push_back({"Start OrbisDesk in", StartupBigPicture() ? "STEAM BIG PICTURE" : "DESKTOP", true, false});
         kinds.push_back(0);
@@ -3716,6 +3716,8 @@ void DrawTab(Shell& shell) {
       kinds.push_back(2);
       view.rows.push_back({"Download connections", std::to_string(DownloadWorkers()), true, false});
       kinds.push_back(11);
+      view.rows.push_back({"Extra 700 MB of RAM patch (experimental)", MiniPoolOn() ? "ON" : "OFF", false, !MiniPoolOn()});
+      kinds.push_back(16);
       if (InOrbisDesk()) {
         view.rows.push_back({shell.big_picture ? "Exit to desktop" : "Restart in Steam Big Picture", "CROSS", false, true});
         kinds.push_back(3);
@@ -3780,6 +3782,17 @@ void DrawTab(Shell& shell) {
           view.detail = "Each connection carries little from a far server, so more of them download faster, up to what "
                         "the network and the drive take. Fewer leave more of the network to other things. 8 suits most.";
           view.saved = "Applies from the next download. Saved on the console in /data/orbisdesk/steam/download-workers.txt.";
+          break;
+        case 16:
+          view.lead = "Hijacks the 768 MB the PS4 keeps for its media apps (Spotify, YouTube, the browser): a game's "
+                      "graphics go there first, leaving more of its own memory for everything else.";
+          view.detail = "Experimental and barely tested: it can crash or break the PS4 in unexpected ways. Close every "
+                        "background app (Spotify, YouTube, the browser) before playing and don't open one during a game. "
+                        "The memory goes back when the game closes. Restart the console if anything acts strange. "
+                        "In Root mode on a base PS4 it also raises the kernel's game memory limit, without which "
+                        "nothing extra is gained; restart the console after turning it off. "
+                        "Memory readouts (MangoHud) then show 640 MB more in total, and the borrowed part as used.";
+          view.saved = "Restart OrbisDesk to apply it. Saved on the console as /data/orbisdesk/minipool.on.";
           break;
         case 3:
           view.lead = shell.big_picture ? "OrbisDesk restarts into the Windows desktop." : "OrbisDesk restarts into Steam Big Picture.";
@@ -3999,6 +4012,7 @@ ShellExit TabButton(Shell& shell, unsigned button) {
       kinds.push_back(1);
       kinds.push_back(2);
       kinds.push_back(11);
+      kinds.push_back(16);
       if (InOrbisDesk()) kinds.push_back(3), kinds.push_back(5), kinds.push_back(6), kinds.push_back(7), kinds.push_back(14), kinds.push_back(10);
       if (EpicAvailable()) kinds.push_back(12);
       if (GogAvailable()) kinds.push_back(13);
@@ -4064,6 +4078,20 @@ ShellExit TabButton(Shell& shell, unsigned button) {
           StorageMessage("ORBISDESK UPDATE CHANNEL\nCOULD NOT SAVE THE SETTING.");
         } else {
           StartReleaseUpdateJob(shell.context.ca, false);  // the new channel's newest package
+        }
+      } else if (kind == 16 && button == STEAM_UI_CROSS) {
+        if (MiniPoolOn()) {
+          if (!SaveMiniPool(false)) StorageMessage("EXTRA 700 MB OF RAM PATCH\nTHE SETTING COULD NOT BE SAVED.");
+        } else if (Confirm("EXPERIMENTAL", "Enable the extra 700 MB of RAM patch?",
+                           "The PS4 keeps 768 MB for its media apps (Spotify, YouTube, the browser). This patch "
+                           "hijacks it: a game's graphics go there first, leaving more of its own memory for everything "
+                           "else. Close every background app first and don't open one during a "
+                           "game. As root it also raises the kernel's game memory limit (base PS4 only), which stays "
+                           "raised after turning this off: restart the console then. It has barely been tested and can "
+                           "crash or break the PS4. The borrowed memory goes back when the game closes. (No, it "
+                           "doesn't actually download RAM.)",
+                           "TURN ON", "CANCEL", true, 1)) {
+          if (!SaveMiniPool(true)) StorageMessage("EXTRA 700 MB OF RAM PATCH\nTHE SETTING COULD NOT BE SAVED.");
         }
       } else if (kind == 3 && button == STEAM_UI_CROSS) {
         if (shell.big_picture) {

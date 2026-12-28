@@ -240,6 +240,7 @@ Regenerate both languages: `python3 tools/build-doc-index.py`.
 - [INPROC_SYNC.md](INPROC_SYNC.md) — In-process synchronization (events, semaphores, mutexes without the wineserver)
 - [MANAGE_INSTALLATION.md](MANAGE_INSTALLATION.md) — Manage installation
 - [MANGOJUICE.md](MANGOJUICE.md) — MangoJuice: the MangoHud settings program
+- [MINIPOOL_MEMORY.md](MINIPOOL_MEMORY.md) — Extra 700 MB of RAM patch (experimental)
 - [OBLIVION_MP3.md](OBLIVION_MP3.md) — Oblivion MP3 music without GStreamer
 - [OVERLAY_MENU.md](OVERLAY_MENU.md) — The L3+R3 overlay menu (04.31)
 - [PARALLEL_EXPERIMENTS.md](PARALLEL_EXPERIMENTS.md) — Opt-in Wine and D3D9 parallel experiments

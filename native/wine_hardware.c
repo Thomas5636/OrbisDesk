@@ -25,6 +25,7 @@
 #include <orbis/Pad.h>
 #include <time.h>
 #include "hw_text.h"
+#include "hw_dmem_budget.h"
 #include "pw_brand.h"
 #include "pw_wine_fs.h"
 #include "pw_wine_platform.h"
@@ -192,6 +193,22 @@ static void *usb_watch(void *unused)
     }
     return NULL;
 }
+/* native/hw_dmem_budget.h: with the "Extra 700 MB of RAM patch" on, the kernel's game memory limit is raised at each
+ * jailbreak (Root mode only), while the process is still uid 0. pw_minipool_raised lets the memory figures count the
+ * pool (platform/ps4/pw_wine_memory.c). */
+extern int sysctl(const int *,unsigned int,void *,size_t *,const void *,size_t);
+extern volatile int pw_minipool_raised;
+static int budget_errno(void) {return errno;}
+static void raise_dmem_budget(void)
+{
+    static const struct hw_dmem_ops ops={sysctl,budget_errno};
+    struct stat st;char outcome[128],message[224];
+    if(stat("/data/orbisdesk/minipool.on",&st)) return;
+    pw_minipool_raised=hw_dmem_budget_raise(&ops,sceKernelIsAuthenticNeo(),(uint64_t)sceKernelGetDirectMemorySize(),
+                                            outcome,sizeof(outcome));
+    int n=snprintf(message,sizeof(message),HW_BUILD " PWDMEM budget who=jailbreak %s\n",outcome);
+    if(n>0&&n<(int)sizeof(message)) jailbreak_line(message,n);
+}
 static void pw_hw_unjailbreak(const char *who);
 static void pw_hw_jailbreak(void)
 {
@@ -209,6 +226,7 @@ static void pw_hw_jailbreak(void)
                    rc,error,getuid(),usb,usb_errno);
     jailbreak_line(message,n);
     if(!jailbroken) return;
+    raise_dmem_budget();  /* here the process is still uid 0 */
     /* W228 (W227: "wineserver: lstat .../.wineserver/server-...: Permission denied"): GoldHEN's uid 0
      * does not override file permissions on the console, and Wine's own directories are 0700 of the
      * app's user. Back to that user (the backup's uid); the root directory and prison stay. */
