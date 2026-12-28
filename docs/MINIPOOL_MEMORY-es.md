@@ -11,6 +11,10 @@ Un interruptor opcional en los ajustes de Big Picture, desactivado por defecto, 
 
 El techo pasa a ser todo el presupuesto de memoria directa de la aplicación, 5248 MB: unos 640 MB más que antes, no los 768 MB completos.
 
+## Cuando nada cabe
+
+Esta parte no depende del interruptor y funciona en todas las consolas. Wine conserva la memoria de las páginas que un juego dejó de usar, para reutilizarla. Cuando un búfer de GPU no cabe en ningún lado, ni en un solo rango ni en pedazos, Wine ahora devuelve esa memoria y se intenta el búfer una vez más ([patch-crema-reclaim.py](../tools/vk-h0/patch-crema-reclaim.py)). Con el interruptor activado, los búferes de 2 MB o más intentan antes el préstamo en pedazos, y el último préstamo de un solo rango viene después. Una línea `radv/ps4: reclaim:` en el registro da cada intento y su resultado. Tiene una prueba en el host y todavía no se ejecutó en una consola.
+
 ## Evidencia
 
 Medido con un plugin de diagnóstico dentro de un juego de Unity (Vulkan) en una PS4 base, firmware 9.00, GoldHEN 2.4b18.3:

@@ -11,6 +11,10 @@ An opt-in switch in Big Picture's settings, off by default, saved as `/data/orbi
 
 The app's whole direct memory budget, 5248 MB, is then the ceiling: about 640 MB more than before, not the full 768 MB.
 
+## When nothing fits
+
+This part does not depend on the switch and works on every console. Wine keeps the memory of pages a game gave up, to reuse it. When a GPU buffer fits nowhere, neither as one range nor in pieces, Wine now gives that memory back and the buffer is tried once more ([patch-crema-reclaim.py](../tools/vk-h0/patch-crema-reclaim.py)). With the switch on, buffers of 2 MB or more try to borrow in pieces before this, and the last single borrow comes after it. A `radv/ps4: reclaim:` line in the log gives each try and its result. It has a host test and has not been run on a console yet.
+
 ## Evidence
 
 Measured with a diagnostic plugin inside a Unity game (Vulkan) on a base PS4, firmware 9.00, GoldHEN 2.4b18.3:
