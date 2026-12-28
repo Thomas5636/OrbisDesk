@@ -18,6 +18,7 @@ separate output; the other objects of the module are the pinned build's own.
 """
 import argparse,hashlib,json,pathlib,re,shutil,subprocess
 from wine_steamstub_startup import patch_root_loader
+import wine_wait_address
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--prepare-only', action='store_true', help='generate private overlays without compiling or linking')
 parser.add_argument('--process32-only', action='store_true', help='build only stock PE32 ntdll with the opt-in process startup helper')
@@ -8923,6 +8924,18 @@ revise('kernelbase','process','''    /* also ends its sites when none is freed *
              info->total, info->blocks, info->bytes );
     /* also ends its sites when none is freed */''',"An ended 32-bit guest's heap blocks are kept (04.83, W303 run-0165, run-0167).")
 
+# 07.67 (W303 run-0970, 2026-12-24, GTA IV twice in one session): each run of GTA IV left 230 MB of large blocks in
+# the process heap ("PWGUEST heap_large ... kept bytes=229965824 blocks=35 from (null) via none"), so the process
+# heap's large blocks went 249 MB -> 480 MB and free memory 5.45 -> 4.95 -> 4.59 GB. They are the blocks whose
+# RtlAllocateHeap caller is in no loaded module: the game's own code allocated them, directly, and that code is gone.
+# 04.83's corruption came from the blocks it chose by guessing through a C runtime's frames and from the small blocks;
+# a large block whose caller is gone has no guess in it. For 32-bit guests those large blocks are freed again; the
+# ones made through a C runtime or an object module, and every small block, stay kept as in 04.83.
+revise('kernelbase','process','''            if (PS4_GUEST_RECLAIM && (ps4_guest_code_gone( caller, block->via, via ) || object))  /* 04.30; 04.83 */''',
+       '''            if (PS4_GUEST_RECLAIM ? (ps4_guest_code_gone( caller, block->via, via ) || object)
+                                  : !caller)  /* 04.30; 04.83; 07.67: a 32-bit guest's own large blocks */''',
+       "An ended 32-bit guest's large blocks from code that is gone are freed (07.67, W303 run-0970).")
+
 # 04.86 (W303 run-0188, 04.84: Half-Life after Counter-Strike, in D3D mode, ended with "PW_VK_BATCH fatal ... line
 # 229, status 0xc0000005"): the 32-bit Vulkan batching (tools/build-winevulkan-batch.py) still held records that the
 # ended guest's killed threads had queued, and replayed them at the next guest's first flush, after this exit had
@@ -10060,6 +10073,30 @@ revise('ntdll','loader','''        if ( free_lib_count <= 1 )
             __ENDTRY
         }''','A fault during an unload still releases the loader lock (W303 06.61, DMC run-0388).')
 
+# RtlWaitOnAddress's waiter could return while its waker still used the entry on its stack (tools/wine_wait_address.py)
+for old,new in wine_wait_address.PAIRS:revise('ntdll','sync',old,new,wine_wait_address.WHY)
+
+# fast_qpc=1: RtlQueryPerformanceCounter from the TSC in 64-bit programs, no system call (platform/ps4/pw_qpc64.inc.c)
+shutil.copyfile(ROOT/'platform/ps4/pw_qpc64.inc.c',overlay/'ntdll/pw_qpc64.inc.c')
+revise('ntdll','time','''/******************************************************************************
+ *  RtlQueryPerformanceCounter   [NTDLL.@]
+ */
+BOOL WINAPI DECLSPEC_HOTPATCH RtlQueryPerformanceCounter( LARGE_INTEGER *counter )
+{
+''','''#ifdef _WIN64
+#include "pw_qpc64.inc.c"
+#endif
+
+/******************************************************************************
+ *  RtlQueryPerformanceCounter   [NTDLL.@]
+ */
+BOOL WINAPI DECLSPEC_HOTPATCH RtlQueryPerformanceCounter( LARGE_INTEGER *counter )
+{
+#ifdef _WIN64
+    if (pw_qpc64( counter )) return TRUE;
+#endif
+''','The performance counter of 64-bit programs can come from the TSC (fast_qpc, off by default).')
+
 def prepare_dxvk_loader():
     helper = 'pw_dxvk_root.inc.c'
     shutil.copyfile(ROOT/'platform/ps4'/helper, overlay/'ntdll'/helper)
@@ -10106,6 +10143,8 @@ def build(arch,work,out):
         modules[name]={'path':name,'sha256':sha(out/name),'units':units,'commands':commands}
     manifest={'schema_version':1,'wine_commit':commit,'modules':modules,'revisions':revisions,
               'startup_sources':{'tools/wine_steamstub_startup.py':sha(ROOT/'tools/wine_steamstub_startup.py'),
+                                 'tools/wine_wait_address.py':sha(ROOT/'tools/wine_wait_address.py'),
+                                 'platform/ps4/pw_qpc64.inc.c':sha(ROOT/'platform/ps4/pw_qpc64.inc.c'),
                                  'platform/ps4/pw_dxvk_root.inc.c':sha(ROOT/'platform/ps4/pw_dxvk_root.inc.c'),
                                  'platform/ps4/pw_regworker_start.inc.c':sha(ROOT/'platform/ps4/pw_regworker_start.inc.c')},
               'quiescence_sources':{name:sha(ROOT/name) for name in ('platform/ps4/pw_thread_quiesce.h','platform/ps4/pw_guest_quiesce.inc.c')},
@@ -10134,7 +10173,8 @@ if guest_cli.process32_only:
     for header in ('pw_guest_steamstub.inc.c','pw_steamstub_profile.h','pw_regworker_start.inc.c'):
         shutil.copyfile(ROOT/'platform/ps4'/header,overlay/'ntdll'/header)
     (overlay/'ntdll/loader.c').write_text(patch_root_loader((SOURCE/'dlls/ntdll/loader.c').read_text()))
-    sources={'ntdll':{'loader':'dlls/ntdll/loader.c'}}
+    (overlay/'ntdll/sync.c').write_text(wine_wait_address.patch_sync((SOURCE/'dlls/ntdll/sync.c').read_text()))
+    sources={'ntdll':{'loader':'dlls/ntdll/loader.c','sync':'dlls/ntdll/sync.c'}}
     prepare_dxvk_loader()
     process_modules=build('i386',ROOT/'build/steamstub-process32',ROOT/'out/steamstub-process32')
     print(json.dumps({'process32':process_modules,'classification':'built, hardware pending'}))
