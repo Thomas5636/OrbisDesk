@@ -457,7 +457,7 @@ shutil.copyfile(ROOT/'out/wowprospero-ps4/x86_64-windows/wowprospero.dll',prefix
 # wowprospero.dll as fallback (tools/build-wow64native-ps4.py); this wow64.dll replaces the one above.
 native_cpu=json.loads((ROOT/'out/wow64native-ps4/manifest.json').read_text())
 if native_cpu['builder_sha256']!=sha(ROOT/'tools/build-wow64native-ps4.py'):raise SystemExit('wow64native differs from its builder')
-if native_cpu['qpc_source_sha256']!=sha(ROOT/'platform/ps4/pw_wow64_qpc.inc.c'):
+if (native_cpu['qpc_source_sha256'],native_cpu.get('qpc_clock_sha256'))!=(sha(ROOT/'platform/ps4/pw_wow64_qpc.inc.c'),sha(ROOT/'platform/ps4/pw_qpc64.inc.c')):
     raise SystemExit('WoW64 fast crossings source changed after staging the CPU provider')
 for name,digest in native_cpu['sync_perf_sources'].items():
     if sha(ROOT/name)!=digest:raise SystemExit('WoW64 PE sync source changed: '+name)
@@ -1966,7 +1966,7 @@ for source in ('native/hw_perf_experiments.h','native/hw_cs_experiments.h','nati
                'platform/ps4/pw_perf_experiments.inc.c','tools/vk-h0/patch-mesa-perf-experiments.py',
                'tools/vk-h0/patch-mesa-raster-8rb.py','platform/ps4/pw_qpc64.inc.c'):
     manifest['source_hashes'][source]=sha(ROOT/source)
-manifest['performance_experiments']={'schema':1,'default_flags':31,'default_trace':0,
+manifest['performance_experiments']={'schema':1,'default_flags':63,'default_trace':0,
     'compiled_source_rev':experiment_source_rev,'compiled_code_hash':experiment_code_hash,
     'control_file':'/data/orbisdesk/perf-experiments.txt',
     'flags':['submit_batch','copy_coalesce','stream_updates','upload_onion','wait_spin','raster_8rb'],
@@ -1998,7 +1998,7 @@ manifest['overlay_profiles']['renderer_timeout']='all GET/SET requests bounded t
 for source in ('platform/ps4/pw_overlay_registry_guest.inc.c','platform/ps4/pw_dll_presets.h','platform/ps4/pw_dll_preset_table.h',
                'tools/build-explorer-hw.py'):
     manifest['source_hashes'][source]=sha(ROOT/source)
-for source in ('platform/ps4/pw_present_trace.h','platform/ps4/pw_present_trace.inc.c'):
+for source in ('platform/ps4/pw_present_trace.h','platform/ps4/pw_present_trace.inc.c','platform/ps4/pw_quiet_mutex.h'):
     manifest['source_hashes'][source]=sha(ROOT/source)
 manifest['performance_diagnostics']['presentation_stages']='per-thread outside callback, frame metadata lock/work, preparation (including FG), limiter and tail; wall time includes waits; blit is non-additive'
 manifest['source_hashes']['platform/ps4/pw_trace.h']=sha(ROOT/'platform/ps4/pw_trace.h')
